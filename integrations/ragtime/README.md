@@ -4,6 +4,28 @@ This plugin carries PixelQSO's existing image-card frames through Ragtime's nati
 
 The bridge exposes an intentionally limited local Data2G command/KISS interface that unmodified PixelQSO can connect to, and carries the resulting bytes as Ragtime App records.
 
+## Install directly from `plugin.json` (source checkout)
+
+For Ragtime builds that accept a selected `plugin.json` file, clone or download
+this PixelQSO repository and use **Settings → Plugins → Install plugin…** to
+select **`integrations/ragtime/plugin.json`**. Ragtime copies the complete
+plugin directory to its data folder; this source tree now carries the
+`ragtime_plugin` Python SDK 1.2.0 and its original MIT license **inside**
+`integrations/ragtime/`, so no Ragtime checkout or manual Python package
+installation is needed. Enable PixelQSO in the Plugins list after installation.
+Python 3.8+ must be available as `python3` on PATH; installing the optional
+full PixelQSO editor is separate.
+
+**Compatibility note:** Ragtime `main` at commit `7e2ed21` has an installer
+file-picker bug: the GUI passes the selected filename to a helper that expects
+a directory, so a raw `plugin.json` can be rejected before PixelQSO is copied.
+This is an upstream Ragtime issue, not a plugin API requirement. A minimal
+[upstream fix has been proposed as Ragtime PR #227](https://github.com/baitisj/ragtime/pull/227).
+Until that fix is available in your Ragtime build, use the existing **ZIP
+installation** (below) or the source `install.py` command (further below).
+On Windows, the Windows ZIP is also the recommended method because it specifies the `py -3`
+launcher instead of requiring `python3` on PATH.
+
 ## Install from a downloadable ZIP
 
 Download the Ragtime plugin from the
@@ -20,6 +42,10 @@ compatible Ragtime SDK, upstream SDK license and platform-specific launcher.
 No checkout, pip installation or Qt library is needed to **receive and preview
 artwork in the Ragtime tab**. Python 3.8 or newer must be installed and
 available as `python3` or `py -3` from Ragtime's environment.
+
+Both installation methods copy the complete Ragtime Python SDK alongside
+the plugin. The source manifest carries the SDK directly; ZIPs explicitly
+bundle Ragtime's SDK from the checkout supplied to the release builder.
 
 The ZIP deliberately **does not include the full PixelQSO desktop editor**.
 To compose/send cards, separately install or run [PixelQSO](https://github.com/tcarwash/pixelqso)

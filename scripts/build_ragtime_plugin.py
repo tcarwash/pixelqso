@@ -76,6 +76,13 @@ def output_archive(ragtime: Path, output: Path | None, platform: str) -> Path:
     }
     for folder, prefix in ((PLUGIN, "pixelqso"), (sdk, "pixelqso/ragtime_plugin")):
         for relative, path in module_files(folder):
+            # The source plugin bundles Ragtime's SDK for a direct
+            # plugin.json install. The ZIP deliberately takes its SDK and
+            # MIT license from the Ragtime checkout supplied to this
+            # builder, as before, without duplicate ZIP members.
+            if folder == PLUGIN and (relative.parts[0] == "ragtime_plugin" or
+                                     relative.as_posix() == "LICENSE-RAGTIME-SDK"):
+                continue
             key = (PurePosixPath(prefix) / PurePosixPath(relative.as_posix())).as_posix()
             if key in entries:
                 if key == "pixelqso/plugin.json":

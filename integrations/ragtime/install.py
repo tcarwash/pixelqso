@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Install the PixelQSO App 2 native-tab plugin from a source checkout.
 
-For end-user delivery prefer the ZIP produced by scripts/build_ragtime_plugin.py,
-installed through Ragtime's Settings > Plugins > Install plugin... command.
+The source plugin directory includes the SDK for direct plugin.json GUI
+installation (on Ragtime versions with fixed file-picker handling). This
+legacy CLI installs via Ragtime's own Python source installer and remains a
+fallback on older Ragtime builds. ZIP installation also works.
 """
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
+import shutil
+import tempfile
 from pathlib import Path
 import sys
 
@@ -27,7 +32,21 @@ def install(ragtime: Path, config: Path | None = None, to: Path | None = None) -
     spec.loader.exec_module(mod)
     destination_root = to or Path(mod.plugins_dir(str(config) if config else None))
     destination_root.mkdir(parents=True, exist_ok=True)
-    _manifest, destination = mod.install(str(here), str(destination_root))
+    # The native Ragtime GUI installer copies our bundled SDK directly.
+    # The legacy Python installer instead *always* copies its own SDK,
+    # so stage the plugin without its vendored copy to avoid a collision.
+    # Preserve the source checkout's revision in the staged manifest.
+    with tempfile.TemporaryDirectory(prefix="pixelqso-ragtime-install-") as tmp:
+        stage = Path(tmp) / "pixelqso"
+        shutil.copytree(here, stage,
+                        ignore=shutil.ignore_patterns("ragtime_plugin", "__pycache__", "*.pyc"))
+        manifest_path = stage / "plugin.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        revision = mod.git_commit(str(here))
+        if revision and not manifest.get("commit"):
+            manifest = dict([("commit", revision)] + list(manifest.items()))
+            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        _manifest, destination = mod.install(str(stage), str(destination_root))
     return Path(destination)
 
 

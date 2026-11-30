@@ -1,9 +1,10 @@
-"""Regression for Radio Arcade-style Ragtime installable PixelQSO ZIPs."""
+"""Regression for installable PixelQSO Ragtime plugin.json and ZIPs."""
 from __future__ import annotations
 
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -36,6 +37,53 @@ class RagtimePluginDelivery(unittest.TestCase):
         self.assertEqual((manifest["id"], manifest["api"], manifest["app"]), ("pixelqso", 1, 2))
         self.assertIn("tabs", manifest["uses"])
         self.assertEqual(manifest["version"], "0.3.0")
+
+    def test_source_manifest_bundles_complete_sdk_and_license(self):
+        """Ragtime's plugin.json picker copies the folder, not a ZIP."""
+        plugin_dir = ROOT / "integrations/ragtime"
+        sdk = plugin_dir / "ragtime_plugin"
+        for file in ("__init__.py", "plugin.py", "ui.py", "tabs.py", "fake.py"):
+            self.assertTrue((sdk / file).is_file(), "source install is missing " + file)
+        license_text = (plugin_dir / "LICENSE-RAGTIME-SDK").read_text()
+        self.assertIn("MIT License", license_text)
+        self.assertIn("Jeffrey Baitis", license_text)
+        ragtime = local_ragtime()
+        if ragtime:
+            for file in ("__init__.py", "plugin.py", "ui.py", "tabs.py", "fake.py"):
+                self.assertEqual((sdk / file).read_bytes(),
+                                 (ragtime / "plugins/python/ragtime_plugin" / file).read_bytes(),
+                                 "vendored SDK drifted from Ragtime: " + file)
+
+    def test_source_manifest_folder_runs_without_ragtime_checkout(self):
+        """Emulate the GUI's folder copy and use only packaged Python code."""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "pixelqso"
+            shutil.copytree(ROOT / "integrations/ragtime", target,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            self.assertEqual(json.loads((target / "plugin.json").read_text())["run"],
+                             ["python3", "main.py"])
+            self.assertTrue((target / "ragtime_plugin/__init__.py").is_file())
+            env = dict(os.environ)
+            env.pop("PYTHONPATH", None)
+            env["PYTHONNOUSERSITE"] = "1"
+            env["PIXELQSO_RAGTIME_AUTOSTART"] = "0"
+            smoke = """from pathlib import Path
+from main import make_plugin
+from ragtime_plugin import FakeRagtime
+import ragtime_plugin
+assert Path(ragtime_plugin.__file__).resolve().parent == Path.cwd() / 'ragtime_plugin'
+p, bridge = make_plugin(start_bridge=False)
+host = FakeRagtime(call='N0PXA', app=2, auto=False)
+host.attach(p); host.pump()
+assert host.tabs['pixelqso']['title'] == 'PixelQSO'
+assert not host.errors
+p.stop()
+print('Manifest-installed PixelQSO works without an external Ragtime SDK')
+"""
+            result = subprocess.run([sys.executable, "-c", smoke], cwd=target,
+                                    env=env, text=True, capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("without an external Ragtime SDK", result.stdout)
 
     def test_both_platform_zips_reproducible_and_self_contained(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -101,6 +149,7 @@ print('extracted ZIP opens native Ragtime PixelQSO tab')
             dest = install(ragtime, to=root / "installed")
             self.assertEqual(dest.name, "pixelqso")
             self.assertTrue((dest / "ragtime_plugin/plugin.py").is_file())
+            self.assertTrue((dest / "LICENSE-RAGTIME-SDK").is_file())
             manifest = json.loads((dest / "plugin.json").read_text())
             self.assertEqual(manifest["run"][0], sys.executable)
 

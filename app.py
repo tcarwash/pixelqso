@@ -2323,9 +2323,9 @@ class MainWindow(QMainWindow):
         self.web_bridge = WebCommandBridge(self)
         self.web_bridge.requested.connect(self._handle_web_command)
         self.web_enabled = QCheckBox("Enable mobile web app and control API (LAN)")
-        self.web_enabled.setChecked(str(self.settings.value("options/web_enabled", "false")).lower() in {"1", "true", "yes", "on"})
+        self.web_enabled.setChecked(str(os.environ.get("PIXELQSO_MOCK_WEB_ENABLED", self.settings.value("options/web_enabled", "false"))).lower() in {"1", "true", "yes", "on"})
         self.web_port = QSpinBox(); self.web_port.setRange(1024, 65535)
-        self.web_port.setValue(int(self.settings.value("options/web_port", 8765)))
+        self.web_port.setValue(int(os.environ.get("PIXELQSO_MOCK_WEB_PORT", self.settings.value("options/web_port", 8765))))
         self.data2g_host_input = QLineEdit(os.environ.get(
             "PIXELQSO_DATA2G_HOST", str(self.settings.value("data2g/host", "127.0.0.1"))))
         self.auto_connect_cat = QCheckBox("Connect to rigctld on startup")
@@ -6001,7 +6001,7 @@ class MainWindow(QMainWindow):
             "Shows the outcome of the most recent transmission attempt.")
         self.tx_result_status.setVisible(False)
         transfer_form.addRow(self.tx_result_status)
-        self.tx_btn = QPushButton("Send card"); self.tx_btn.clicked.connect(self.transmit_exchange)
+        self.tx_btn = QPushButton("Send card"); self.tx_btn.clicked.connect(lambda: self.transmit_exchange(operator_initiated=True))
         self.manual_stage_group.buttonToggled.connect(self._update_send_button_label)
         self.stop_tx_btn = QPushButton("Stop transmission")
         self.stop_tx_btn.setAccessibleName("Stop current transmission")
@@ -7780,6 +7780,10 @@ class MainWindow(QMainWindow):
         if self.data2g_connecting:
             self.data2g_closed_during_connect = session
             return
+        reconnect_mock_bridge = (
+            not self._closing and not self.data2g_closing and
+            os.environ.get("PIXELQSO_RAGTIME_AUTO_RECONNECT") == "1" and
+            self.backend_combo.currentData() == "data2g")
         self.data2g_closing = False
         if self.on_air:
             self.on_air.emit("host_disconnected", {})
@@ -7810,6 +7814,10 @@ class MainWindow(QMainWindow):
         self.data2g_reconnect_after_settings = False
         if reconnect_after_settings and not self._closing:
             QTimer.singleShot(0, self._connect_data2g_host)
+        elif reconnect_mock_bridge:
+            self.exchange_log.append(
+                "Ragtime bridge connection lost; reconnecting the receive monitor.")
+            QTimer.singleShot(900, self._connect_data2g_host)
         if (not self._closing and self.backend_combo.currentData() == "experimental"
                 and not self.data2g_ptt_failed and
                 self._should_auto_connect_rig() and not self.rig.connected()):
@@ -8375,7 +8383,8 @@ class MainWindow(QMainWindow):
 
     def _start_web_server(self):
         if self.web_server is None:
-            self.web_server = CompanionServer(self._web_dispatch, self.web_port.value())
+            self.web_server = CompanionServer(self._web_dispatch, self.web_port.value(),
+                                              host=os.environ.get("PIXELQSO_WEB_BIND_HOST", "0.0.0.0"))
 
     def _web_dispatch(self, method, path, data):
         import threading
@@ -8429,7 +8438,7 @@ class MainWindow(QMainWindow):
             elif method == "POST" and path == "transmit":
                 if self.auto_armed: raise ValueError("Stop automatic exchange before remote manual transmit")
                 if self.tx_audio or self.tx_timer.isActive() or self.ptt_active: raise ValueError("A transmission is already active")
-                QTimer.singleShot(0, self.transmit_exchange)
+                QTimer.singleShot(0, lambda: self.transmit_exchange(operator_initiated=True))
                 request["result"] = {"accepted": True}
             elif method == "POST" and path == "stop":
                 if self.stop_tx_btn.isVisible(): self._stop_current_transmit()
@@ -9152,7 +9161,7 @@ class MainWindow(QMainWindow):
             card = modem.Card(data["callsign"], data["grid"], [tuple(c) for c in data["palette"]],
                               list(data["pixels"]), data.get("card_id", 0xC0DE),
                               data.get("width", 32), data.get("height", 32), copy.deepcopy(data.get("animation")))
-        self.transmit_exchange(card_override=card)
+        self.transmit_exchange(card_override=card, operator_initiated=True)
 
     def _send_quick_draw_card(self):
         if self.quick_reply_card is None:
@@ -9164,7 +9173,7 @@ class MainWindow(QMainWindow):
         if ((self.reply_report or {}).get("card") or {}).get("message_type", "card") == "card":
             self._select_manual_stage("card")
         self._active_send_control = self.quick_draw_send_button
-        self.transmit_exchange(card_override=self.quick_reply_card)
+        self.transmit_exchange(card_override=self.quick_reply_card, operator_initiated=True)
 
     def _update_active_send_control(self, transmitting):
         control = getattr(self, "_active_send_control", None)
@@ -10304,7 +10313,7 @@ class MainWindow(QMainWindow):
             self.auto_should_listen = True
             QTimer.singleShot(300, self.start_receive)
 
-    def transmit_exchange(self, *, card_override=None):
+    def transmit_exchange(self, *, card_override=None, operator_initiated=False):
         if os.environ.get("PIXELQSO_AUDIO_ROLE") == "websdr-rx":
             self.exchange_log.append("WebSDR window is receive-only.")
             return
@@ -10319,6 +10328,13 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Data2G mode unavailable",
                                     "Connect to a Data2G host and select a usable broadcast mode first.")
                 return
+            if (operator_initiated and not self.auto_armed and
+                    os.environ.get("PIXELQSO_RAGTIME_OPERATOR_ACTIVITY") == "1" and
+                    self.data2g_session is not None and
+                    DATA2G_ADAPTER.is_connected(self.data2g_session)):
+                # Deliberate Send clicks, not unattended CQ/beacon transmissions,
+                # constitute operator activity for Ragtime's airtime guard.
+                self.data2g_session.operator_active()
             self._prepare_data2g_transmission(backend, card_override=card_override)
             return
         if self.audio_test_mode.isChecked():

@@ -34,6 +34,8 @@ class _CommandHandler(socketserver.BaseRequestHandler):
                       (command.endswith(" refused-mode") or
                        command.rsplit(" ", 1)[-1] in self.refused_modes)):
                     response = b"WRONG\r"
+                elif command == "PIXELQSO OPERATOR ACTIVE":
+                    response = b"OK\r"
                 elif command.startswith(("BCAST MODE ", "BCAST CLOSE ")):
                     response = (b"OK\rBCAST 7 HEARD AG7SU\rBCAST 7 LOST 2\r"
                                 b"BCAST * MISSED n10-qpsk-r1/2 3\rBCAST 7 DROPPED 1\r"
@@ -253,6 +255,7 @@ class Data2GTransportTests(unittest.TestCase):
             self.assertEqual(len(modes), 2)
             self.assertEqual(ready[0][1], 7)
             self.assertIn("BCAST OPEN PIXELQSO FROM AG7SU", _CommandHandler.commands)
+            session.operator_active()
             session.set_mode("qpsk-r1/2")
             session.send_frame(b"\x00\x05", b"fragment")
             deadline = time.monotonic() + 2
@@ -260,6 +263,9 @@ class Data2GTransportTests(unittest.TestCase):
                 time.sleep(.01)
             self.assertEqual(acks, [(7, b"\x00\x05")])
             self.assertEqual(frames, [(7, b"image-fragment")])
+            self.assertIn("PIXELQSO OPERATOR ACTIVE", _CommandHandler.commands)
+            self.assertLess(_CommandHandler.commands.index("PIXELQSO OPERATOR ACTIVE"),
+                            _CommandHandler.commands.index("BCAST MODE 7 qpsk-r1/2"))
             self.assertFalse(errors)
             self.assertTrue(session.close())
             self.assertFalse(session.connected)

@@ -32,7 +32,8 @@ PAGE = PAGE.replace("__CONTROL_RADIUS__", str(RADIUS["control"]))
 
 
 class CompanionServer:
-    def __init__(self, dispatch, port=8765):
+    def __init__(self, dispatch, port=8765, host="0.0.0.0"):
+        """host may be 127.0.0.1 for a local-only mock control API."""
         self.dispatch = dispatch
         owner = self
         class Handler(BaseHTTPRequestHandler):
@@ -59,7 +60,7 @@ class CompanionServer:
                 except TimeoutError as e: self.reply(504,{"error":str(e)})
                 except (ValueError,KeyError) as e: self.reply(400,{"error":str(e)})
                 except Exception as e: self.reply(409,{"error":str(e)})
-        self.server = ThreadingHTTPServer(("0.0.0.0", int(port)), Handler)
+        self.server = ThreadingHTTPServer((str(host), int(port)), Handler)
         self.thread = Thread(target=self.server.serve_forever, name="PixelQSO web server", daemon=True)
         self.thread.start()
     @property

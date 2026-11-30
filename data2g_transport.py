@@ -523,6 +523,17 @@ class Data2GSession:
         self._enqueue(("check_modes", (tuple(str(name) for name in names), future)))
         return future.result(timeout=max(0.1, float(timeout)))
 
+    def operator_active(self):
+        """Notify a Ragtime PixelQSO bridge of a deliberate operator action.
+
+        This is *not* a normal Data2G command; call it only when the
+        connection was explicitly configured as a Ragtime bridge, and never
+        from automatic CQ/cardcasting loops. The worker serializes it before
+        the outgoing KISS frame.
+        """
+        self._require_ready()
+        self._enqueue(("operator_active", None))
+
     def send_frame(self, tag, payload):
         self._require_ready()
         if len(tag) != 2:
@@ -600,6 +611,8 @@ class Data2GSession:
                         except Exception as exc:
                             future.set_exception(exc)
                             raise
+                    elif action == "operator_active":
+                        client.command("PIXELQSO OPERATOR ACTIVE")
                     elif action == "send":
                         tag, payload = value
                         client.send_frame(self.port, tag, payload)

@@ -491,7 +491,7 @@ def test_share_card_is_default_and_qso_is_optional(workspace):
         assert w._outgoing_message_type() == "card"
         transmit.assert_not_called()
         w.stage_send_buttons["card"].click()
-        transmit.assert_called_once_with(card_override=None)
+        transmit.assert_called_once_with(card_override=None, operator_initiated=True)
     w.qso_stage_toggle.click()
     assert w.auto_stage_group.isVisible()
     assert w.stage_send_buttons["exchange"].isVisible()

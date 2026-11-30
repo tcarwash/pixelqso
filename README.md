@@ -12,6 +12,18 @@ soft copy combining. Choose **Copies per card** in Station settings → Options.
 See [copy framing and receiver details](tools/COPY_COMBINING.md) and
 [HF benchmarks](tools/HF_BENCHMARKS.md).
 
+## Ragtime native plugin (App 2)
+
+Install the **PixelQSO native Ragtime gallery** using the same ready-to-install
+plugin ZIP workflow as Radio Arcade. Download Linux/macOS or Windows ZIPs from
+[PixelQSO Ragtime Plugin v0.2.0](https://github.com/tcarwash/pixelqso/releases/tag/ragtime-plugin-v0.2.0),
+then choose **Ragtime → Settings → Plugins → Install plugin…**. It includes
+the Python SDK and provides native artwork previews, received-card integrity,
+transfer status and station controls. The full PixelQSO editor remains an
+optional separate application for composing and sending artwork. For source
+install, packaging scripts and the verified two-station fake-air workflow, see
+[the Ragtime integration guide](integrations/ragtime/README.md).
+
 ## Screenshots
 
 | Operate · disconnected setup | Card editor · 73 Sunset starter |

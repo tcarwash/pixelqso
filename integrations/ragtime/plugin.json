@@ -1,0 +1,20 @@
+{
+  "id": "pixelqso",
+  "name": "PixelQSO",
+  "version": "0.2.0",
+  "api": 1,
+  "app": 2,
+  "run": [
+    "python3",
+    "main.py"
+  ],
+  "start": "with_ragtime",
+  "uses": [
+    "broadcast",
+    "session",
+    "menu",
+    "tabs"
+  ],
+  "url": "https://github.com/tcarwash/pixelqso",
+  "seals": false
+}

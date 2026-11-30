@@ -178,4 +178,3 @@ class CardTransferReceiver:
                           "pixels": pixels,
                           "color_stage": "verified" if assembly.exact else
                           f"{round(assembly.coverage * 100)}% received"}
-

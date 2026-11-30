@@ -35,7 +35,7 @@ class RagtimePluginDelivery(unittest.TestCase):
         manifest = json.loads((ROOT / "integrations/ragtime/plugin.json").read_text())
         self.assertEqual((manifest["id"], manifest["api"], manifest["app"]), ("pixelqso", 1, 2))
         self.assertIn("tabs", manifest["uses"])
-        self.assertEqual(manifest["version"], "0.2.0")
+        self.assertEqual(manifest["version"], "0.3.0")
 
     def test_both_platform_zips_reproducible_and_self_contained(self):
         with tempfile.TemporaryDirectory() as tmp:

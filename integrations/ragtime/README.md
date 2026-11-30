@@ -65,9 +65,17 @@ PixelQSO; older editors may require pressing **I'm here — allow manual send**
 in the Ragtime tab before sending. Automatic cardcasting never counts as
 operator activity.
 
-To open the tab, use the **PixelQSO → PixelQSO gallery in Ragtime** menu on
-a station in Ragtime. The **Open PixelQSO editor** menu starts the optional
-standalone editor.
+The plugin opens its **PixelQSO** native tab using Ragtime's documented
+`tab.open` API with `focus=false` when it starts, so the tab is accessible
+without selecting a station or changing Ragtime itself. The **PixelQSO →
+PixelQSO gallery in Ragtime** station context menu still focuses it.
+**Open PixelQSO editor** starts or raises the optional standalone editor.
+Enabling or restarting the plugin automatically launches the editor when it
+is installed and not already running; process creation tokens prevent
+launching a second editor over an active command/KISS connection. Set
+`PIXELQSO_RAGTIME_AUTOSTART=0` in Ragtime's environment to opt out.
+This v0.3.0 source is newer than the existing downloadable v0.2.0 release
+ZIPs; build an updated ZIP from source until a new release is published.
 
 ## Native Ragtime tab (main)
 

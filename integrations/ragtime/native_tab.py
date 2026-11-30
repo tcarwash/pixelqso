@@ -66,18 +66,19 @@ class PixelQSOTab:
     def _tab_supported(self):
         return self.plugin.ready and self.plugin.has_tabs
 
-    def show(self):
+    def show(self, focus=True):
         if not self._tab_supported():
             # An API 1 host predating tabs still runs the KISS bridge.
             self.open_editor()
             return
         if self.opened:
-            self.plugin.update_tab(TAB, focus=True)
+            self.plugin.update_tab(TAB, focus=focus)
         else:
             self.opened = True
             self.plugin.open_tab(TAB, "PixelQSO", toolbar=self._toolbar(),
                                  side=self._side(), status=self._status_line(),
-                                 canvas=ui.canvas(background="@face"))
+                                 canvas=ui.canvas(background="@face"),
+                                 focus=focus)
         if self.selected is not None:
             self._upload_preview()
 

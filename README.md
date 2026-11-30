@@ -17,7 +17,11 @@ See [copy framing and receiver details](tools/COPY_COMBINING.md) and
 Install the **PixelQSO native Ragtime gallery** using the same ready-to-install
 plugin ZIP workflow as Radio Arcade. Download Linux/macOS or Windows ZIPs from
 [PixelQSO Ragtime Plugin v0.2.0](https://github.com/tcarwash/pixelqso/releases/tag/ragtime-plugin-v0.2.0),
-then choose **Ragtime → Settings → Plugins → Install plugin…**. It includes
+then choose **Ragtime → Settings → Plugins → Install plugin…**. The
+latest **v0.3.0 source** is under `integrations/ragtime/`; it uses only
+Ragtime's existing plugin API to open the native tab automatically and
+start the external PixelQSO editor on plugin restart. The older v0.2.0
+release ZIPs remain available until a v0.3.0 release is published. It includes
 the Python SDK and provides native artwork previews, received-card integrity,
 transfer status and station controls. The full PixelQSO editor remains an
 optional separate application for composing and sending artwork. For source

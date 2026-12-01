@@ -42,7 +42,9 @@ jobs:
           sudo grep -rlZ 'packages.microsoft.com' /etc/apt/sources.list.d | sudo xargs -0 -r rm
           sudo apt-get update
           sudo apt-get install -y libegl1 libpulse0 portaudio19-dev \
-            xvfb xauth x11-utils libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0
+            xvfb xauth x11-utils libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 \
+            libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 \
+            libxcb-xinput0 libxcb-xkb1
       - name: Install PortAudio on macOS
         if: runner.os == 'macOS'
         run: brew install portaudio

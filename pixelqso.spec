@@ -28,6 +28,29 @@ bundled_datas.extend(
     (path, "examples/stamps")
     for path in glob.glob(os.path.join(SPECPATH, "examples", "stamps", "*.png")))
 bundled_hidden = []
+# PyInstaller excludes several system XCB libraries by default. Shipping the
+# Qt xcb platform plugin without these makes a clean Ubuntu desktop fail
+# despite Python and Qt themselves being frozen. Explicitly include the
+# small stable XCB dependencies from the Linux build image.
+if sys.platform.startswith("linux"):
+    qt_xcb_libraries = (
+        "libxcb-cursor.so.0",
+        "libxcb-icccm.so.4",
+        "libxcb-image.so.0",
+        "libxcb-keysyms.so.1",
+        "libxcb-render-util.so.0",
+        "libxcb-xinerama.so.0",
+        "libxcb-xinput.so.0",
+        "libxcb-xkb.so.1",
+        "libxkbcommon-x11.so.0",
+    )
+    for library in qt_xcb_libraries:
+        choices = (glob.glob("/usr/lib/*-linux-gnu/" + library) +
+                   glob.glob("/lib/*-linux-gnu/" + library))
+        if not choices:
+            raise RuntimeError(
+                "Missing Qt XCB runtime library during build: " + library)
+        bundled_binaries.append((choices[0], "."))
 if include_data2g_host:
     from PyInstaller.utils.hooks import collect_all
     data2g_datas, data2g_binaries, data2g_hidden = collect_all("data2g")

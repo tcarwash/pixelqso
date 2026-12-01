@@ -3783,7 +3783,9 @@ class MainWindow(QMainWindow):
                 selected = first if state[0] == 0 else second
                 image = self.card_image({"card": selected, "pixels": selected['pixels']})
                 if image is not None:
-                    preview.setPixmap(QPixmap.fromImage(image).scaled(200, 200, Qt.AspectRatioMode.KeepAspectRatio))
+                    preview.setPixmap(QPixmap.fromImage(image).scaled(
+                        200, 200, Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.FastTransformation))
                 preview.setAccessibleName(f"Animation preview · frame {state[0]+1}")
                 state[0] ^= 1
             timer.timeout.connect(draw_preview)
@@ -5190,7 +5192,7 @@ class MainWindow(QMainWindow):
             if image.isNull(): continue
             item = QListWidgetItem(f"{image.width()} × {image.height()}")
             item.setToolTip(path.stem)
-            item.setIcon(QIcon(QPixmap.fromImage(image).scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)))
+            item.setIcon(QIcon(QPixmap.fromImage(image).scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)))
             item.setData(Qt.ItemDataRole.UserRole, str(path)); self.stamp_list.addItem(item)
 
     @staticmethod

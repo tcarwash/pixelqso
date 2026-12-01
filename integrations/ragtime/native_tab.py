@@ -45,6 +45,44 @@ def png_preview(assembly, report):
             chunk(b"IDAT", zlib.compress(scanlines, 6)) + chunk(b"IEND", b""))
 
 
+def paint_pixel_art(canvas, report, x, y, scale):
+    """Draw checked pixels as integer-sized solid cells, never as scaled PNG.
+
+    Each horizontal run of identical colours becomes a single rectangle, so
+    a 32x32 card with large solid areas remains inexpensive to repaint.
+    This also works for partially received raster data: unrecovered pixels
+    retain the original checkerboard and are never mistaken for verified art.
+    """
+    assert int(scale) == scale and scale >= 1
+    width, height = report["width"], report["height"]
+    palette = PALETTES[report["palette_id"]]
+    pixels = report["pixels"]
+    checked = report["pixel_coverage"]
+    x, y, scale = int(x), int(y), int(scale)
+    canvas.pen(None)
+    previous_brush = None
+    for row in range(height):
+        start = 0
+        previous_colour = None
+        for col in range(width + 1):
+            colour = None
+            if col < width:
+                i = row * width + col
+                pix = pixels[i]
+                if checked[i] and 0 <= pix < len(palette):
+                    colour = "#%02x%02x%02x" % tuple(c * 17 for c in palette[pix])
+                else:
+                    colour = "#dcdcdc" if ((col // 4 + row // 4) % 2) else "#efefef"
+            if col > 0 and (colour != previous_colour or col == width):
+                if previous_colour != previous_brush:
+                    canvas.brush(previous_colour)
+                    previous_brush = previous_colour
+                canvas.rect(x + start * scale, y + row * scale,
+                            (col - start) * scale, scale)
+                start = col
+            previous_colour = colour
+
+
 class PixelQSOTab:
     """In-Ragtime companion gallery: full editing still lives in PixelQSO."""
 
@@ -59,6 +97,9 @@ class PixelQSOTab:
         self.saved = OrderedDict()
         self.selected_saved = None
         self.send_job = None
+        self.reply_to = None
+        self.page_start = 0
+        self.thumbnail_hits = []
         self.opened = False
         self.image_ready = False
         self.sent_frames = 0
@@ -67,6 +108,7 @@ class PixelQSOTab:
         self._status = ""
         plugin.on_control(self.control)
         plugin.on_paint(self.paint)
+        plugin.on_pointer(self.pointer)
         plugin.on_tab_closed(self.closed)
         if hasattr(plugin, "on_card_clicked"):
             plugin.on_card_clicked(self.chat_clicked)
@@ -100,9 +142,11 @@ class PixelQSOTab:
     def _toolbar(self):
         ready = self.plugin.transport.host_up
         return [
-            ui.button("send", "Send card...", enabled=bool(self.selected_saved and ready and not self.send_job),
-                      tip="Send the selected saved card through Ragtime; no separate editor required"),
+            ui.button("send", ("Send to %s..." % self.reply_to) if self.reply_to else "Send card...",
+                      enabled=bool(self.selected_saved and ready and not self.send_job),
+                      tip="Confirm and send the selected artwork through Ragtime"),
             ui.button("editor", "Open editor", tip="Create or change artwork in PixelQSO"),
+            *([ui.button("cancel_reply", "Cancel reply")] if self.reply_to else []),
             ui.menu("more", "More", [
                 ui.item("active", "Mark operator present"),
                 ui.item("invite", "Invite a station", enabled=self.plugin.transport.broadcast_ready),
@@ -132,7 +176,7 @@ class PixelQSOTab:
             ui.label("Radio: " + link),
             ui.label("Editor: " + ("connected" if attached else "not connected")),
             ui.label("RX %d  ·  TX %d frames" % (self.received_frames, self.sent_frames)),
-            ui.label("Ready to send"),
+            ui.label(("Reply to " + self.reply_to) if self.reply_to else "Saved cards"),
             ui.rows("saved", saved_rows, value=self.selected_saved, follow=False),
             ui.label("Recent artwork"),
             ui.rows("cards", received_rows, value=self.selected, follow=False),
@@ -254,29 +298,41 @@ class PixelQSOTab:
         if key is None or key not in self.cards:
             return
         if button == "reply":
-            self.request_send(self.cards[key]["sender"])
+            self.prepare_send(self.cards[key]["sender"])
             return
         self.selected = key
         self.selected_saved = None
         self.show()
 
-    def request_send(self, target=""):
-        """Open the native send flow, optionally addressing a station from Ragtime."""
+    def prepare_send(self, target=""):
+        """Show the card picker addressed to a station, without transmitting."""
         if self.send_job is not None:
             self.plugin.note("A PixelQSO card is already being sent.")
             return
+        self.reply_to = str(target or "").strip().upper() or None
         self.selected = None
         self.show()
-        if not self.selected_saved:
-            self.plugin.tell("Save a card in PixelQSO before sending artwork.", tab=TAB)
+        self.progress = ("Choose artwork to reply to %s; nothing sent yet" % self.reply_to
+                         if self.reply_to else "Choose artwork, then press Send card")
+        self.updated()
+
+    def request_send(self):
+        """Confirm the selected artwork and target before any RF queue action."""
+        if self.send_job is not None:
+            self.plugin.note("A PixelQSO card is already being sent.")
             return
+        key = self.selected_saved
+        if key not in self.saved:
+            self.plugin.tell("Choose a saved card before sending.", tab=TAB)
+            return
+        label = self.saved[key]["label"]
+        target = self.reply_to or ""
         self.plugin.ask("Send PixelQSO card",
                         fields=[ui.text_field("call", "To station (optional)",
-                                              value=target or "", max=10)],
-                        text=("Sending %s. To choose different artwork, cancel and "
-                              "select it in the gallery first." %
-                              self.saved[self.selected_saved]["label"][:70]),
-                        tab=TAB, on_answer=self._begin_send)
+                                              value=target, max=10)],
+                        text=("Send %s to %s?" % (label, target) if target else
+                              "Send %s to everyone listening?" % label),
+                        tab=TAB, on_answer=lambda values: self._begin_send(values, key))
 
     def _upload_preview(self):
         item = self.saved.get(self.selected_saved) if self.selected_saved else self.cards.get(self.selected)
@@ -293,10 +349,74 @@ class PixelQSOTab:
 
         self.plugin.set_image(IMAGE, data, on_result=ready)
 
+    def _draw_thumbnails(self, canvas, w, h):
+        """Compact clickable card gallery; draw pixel art without bitmap scaling."""
+        self.thumbnail_hits = []
+        if not self.saved or h < 230 or w < 165:
+            return
+        entries = list(self.saved.items())
+        tile_w, gap, left = 106, 8, 48
+        count = max(1, int((w - 90) // (tile_w + gap)))
+        start = max(0, (self.page_start // count) * count)
+        start = min(start, max(0, ((len(entries) - 1) // count) * count))
+        self.page_start = start
+        top = int(h - 112)
+        canvas.pen(None)
+        canvas.brush("@window")
+        canvas.rect(10, top - 20, w - 20, 124)
+        canvas.font(12, bold=True)
+        canvas.text_colour("@face_text")
+        canvas.text(18, top - 17, "CHOOSE A CARD   ·   %d saved" % len(entries))
+        canvas.font(11)
+        for n, (key, item) in enumerate(entries[start:start + count]):
+            tx = left + n * (tile_w + gap)
+            active = key == self.selected_saved
+            canvas.brush("@highlight" if active else "@face")
+            canvas.rect(tx - 2, top, tile_w, 89, 4)
+            canvas.brush("#14151a")
+            canvas.rect(tx + 19, top + 4, 65, 65)
+            r = item["report"]
+            step = max(1, min(2, 62 // max(r["width"], r["height"])))
+            art_w, art_h = r["width"] * step, r["height"] * step
+            paint_pixel_art(canvas, r, int(tx + 51 - art_w // 2),
+                            int(top + 36 - art_h // 2), step)
+            name = item["label"].split(": ", 1)[-1]
+            canvas.text_colour("@highlight_text" if active else "@face_text")
+            canvas.text(tx + 3, top + 72, name[:15])
+            self.thumbnail_hits.append((key, tx - 2, top, tile_w, 89))
+        canvas.text_colour("@face_text")
+        if start:
+            canvas.text(23, top + 33, "‹")
+            self.thumbnail_hits.append(("prev", 11, top + 5, 31, 75))
+        if start + count < len(entries):
+            nx = left + count * (tile_w + gap) - 13
+            canvas.text(nx, top + 33, "›")
+            self.thumbnail_hits.append(("next", nx - 5, top + 5, 26, 75))
+
+    def pointer(self, event):
+        if event.tab != TAB or event.what != "up" or event.button != "left":
+            return
+        w = getattr(self, "_gallery_width", 560)
+        count = max(1, int((w - 90) // 114))
+        for key, x, y, width, height in self.thumbnail_hits:
+            if x <= event.x < x + width and y <= event.y < y + height:
+                if key == "prev":
+                    self.page_start = max(0, self.page_start - count)
+                elif key == "next":
+                    self.page_start += count
+                elif key in self.saved:
+                    self.selected_saved = key
+                    self.selected = None
+                    self._upload_preview()
+                    self.updated()
+                self.plugin.refresh(TAB, "main")
+                return
+
     def paint(self, canvas):
         if canvas.tab != TAB or canvas.layer != "main":
             return
         w, h = canvas.width, canvas.height
+        self._gallery_width = w
         canvas.text_colour("@face_text")
         canvas.font(20, bold=True)
         canvas.text(22, 18, "PixelQSO  /  Artwork")
@@ -311,28 +431,42 @@ class PixelQSOTab:
             canvas.text(24, 98, "Create new artwork using Open editor.")
             return
         r = item["report"]
-        height_for_preview = max(40, h - 170)
-        width_for_preview = max(40, w - 50)
-        factor = min(width_for_preview / r["width"], height_for_preview / r["height"])
-        draw_w = max(1, r["width"] * factor)
-        draw_h = max(1, r["height"] * factor)
-        x, y = max(12, (w - draw_w) / 2), 70
+        height_for_preview = max(40, int(h) - (270 if self.saved and h >= 230 else 170))
+        width_for_preview = max(40, int(w) - 50)
+        factor = min(width_for_preview // r["width"], height_for_preview // r["height"])
+        if factor >= 1:
+            # Do not scale an image through wxGraphicsContext: that path
+            # interpolates bitmap edges and makes PixelQSO artwork blurry.
+            # Draw the original colour indices as pixel-aligned rectangles.
+            # Integer magnification preserves every square pixel and prevents
+            # seams between adjacent cells at arbitrary window sizes.
+            draw_w, draw_h = r["width"] * factor, r["height"] * factor
+        else:
+            # When the window is too small for even 1:1, we must reduce it.
+            factor = min(width_for_preview / r["width"],
+                         height_for_preview / r["height"])
+            draw_w, draw_h = r["width"] * factor, r["height"] * factor
+        x, y = int(max(12, (w - draw_w) // 2)), 70
         canvas.pen("@grey", 1)
         canvas.brush("#dddddd")
         canvas.rect(x - 2, y - 2, draw_w + 4, draw_h + 4, 3)
-        if self.image_ready:
+        if factor >= 1:
+            paint_pixel_art(canvas, r, x, y, factor)
+        elif self.image_ready:
             canvas.image(IMAGE, x, y, draw_w, draw_h)
         canvas.font(14)
         canvas.text_colour("@face_text")
-        canvas.text(22, min(h - 67, y + draw_h + 15),
+        caption_limit = h - 145 if self.saved and h >= 230 else h - 67
+        canvas.text(22, min(caption_limit, y + draw_h + 15),
                     "%s  ·  %s  ·  %s  ·  %dx%d" % (
                         item.get("sender", self.plugin.call), r["message_type"],
                         r["color_stage"], r["width"], r["height"]))
         canvas.font(12)
         canvas.text_colour("@grey")
-        canvas.text(22, min(h - 38, y + draw_h + 44),
+        canvas.text(22, min(caption_limit + 27, y + draw_h + 44),
                     "Ready to send — select Send card..." if self.selected_saved else
                     ("Verified raster" if r["exact"] else "Partial image — awaiting checked fragments"))
+        self._draw_thumbnails(canvas, w, h)
 
     def closed(self, tab):
         if tab == TAB:
@@ -346,6 +480,10 @@ class PixelQSOTab:
             self.open_editor()
         elif control == "send":
             self.request_send()
+        elif control == "cancel_reply":
+            self.reply_to = None
+            self.progress = "Reply cancelled; no card sent"
+            self.updated()
         elif control == "more":
             if value in ("active", "invite", "call"):
                 self.control(tab, value, None, what)
@@ -380,7 +518,7 @@ class PixelQSOTab:
                             tab=TAB,
                             on_answer=lambda values: self._contact(control, values))
 
-    def _begin_send(self, values):
+    def _begin_send(self, values, chosen_key=None):
         if not values or self.send_job is not None:
             return
         from bridge import CALL
@@ -388,7 +526,8 @@ class PixelQSOTab:
         if target and not CALL.fullmatch(target):
             self.plugin.tell("Enter a valid callsign, or leave it blank for everyone.", tab=TAB)
             return
-        if self.selected_saved not in self.saved or not self.plugin.transport.host_up:
+        chosen_key = chosen_key or self.selected_saved
+        if chosen_key not in self.saved or not self.plugin.transport.host_up:
             self.plugin.tell("No card selected or Ragtime is offline.", tab=TAB)
             return
         if self.bridge._pending is not None:
@@ -399,13 +538,14 @@ class PixelQSOTab:
                 (not target or target == self.plugin.partner) else "broadcast")
         notice = "shares PixelQSO artwork" if path == "broadcast" else None
         try:
-            payloads = frames(self.saved[self.selected_saved], self.plugin.room(path, notice))
+            payloads = frames(self.saved[chosen_key], self.plugin.room(path, notice))
         except ValueError as exc:
             self.plugin.tell("Cannot send this card: " + str(exc), tab=TAB)
             return
         self.plugin.operator_active()  # This button + dialog are explicit operator actions.
         self.send_job = {"frames": payloads, "index": 0, "path": path,
-                         "to": target or None, "card": self.selected_saved}
+                         "to": target or None, "card": chosen_key}
+        self.reply_to = None
         self._send_next()
 
     def _send_next(self):

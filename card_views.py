@@ -87,7 +87,9 @@ class AnimationDetailsDialog(QDialog):
             column = QVBoxLayout()
             thumbnail = QLabel(); image = image_for_card(frame)
             if image is not None:
-                thumbnail.setPixmap(QPixmap.fromImage(image).scaled(160, 160, Qt.AspectRatioMode.KeepAspectRatio))
+                thumbnail.setPixmap(QPixmap.fromImage(image).scaled(
+                    160, 160, Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.FastTransformation))
             thumbnail.setAccessibleName(f"Frame {number} artwork")
             column.addWidget(thumbnail, 0, Qt.AlignmentFlag.AlignCenter)
             text = QLabel(frame_details(frame, number)); text.setWordWrap(True)

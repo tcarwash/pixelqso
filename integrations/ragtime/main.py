@@ -222,7 +222,7 @@ def make_plugin(command_port=None, kiss_port=None, *, start_bridge=True, auto_st
         elif item == "editor":
             launch()
         elif item == "send":
-            tab.request_send(call)
+            tab.prepare_send(call)
         elif item == "invite" and call:
             plugin.send(b"", path="broadcast", to=call, start=True,
                         notice="invites %s to swap PixelQSO cards" % call)

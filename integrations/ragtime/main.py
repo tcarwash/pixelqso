@@ -19,7 +19,7 @@ from editor_command import (resolve_command, parse_command, saved_command,
                             save_command)  # noqa: E402
 
 APP = 2
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 
 
 def _pid_token(pid):
@@ -253,6 +253,10 @@ def make_plugin(command_port=None, kiss_port=None, *, start_bridge=True, auto_st
                 plugin.failed = exc
                 plugin.stop()
                 return
+        # Keep checked PixelQSO fragments across plugin restarts. The receive
+        # cache is operator-scoped and never publishes its old chat cards
+        # when restored; new copies advance the existing assembly.
+        tab.restore_receive_history()
         # This is the existing SDK's tab.open API, not a custom Ragtime
         # menu. Add the tab to the strip without stealing the operator's
         # current view; it can be focused from its label or station menu.

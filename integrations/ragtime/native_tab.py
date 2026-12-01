@@ -13,6 +13,7 @@ from ragtime_plugin import ui
 
 from pixelqso_transfer import CardTransferReceiver, PALETTES
 from saved_cards import saved_cards, frames
+from receive_history import ReceiveHistory, frame_key
 
 TAB = "pixelqso"
 IMAGE = "pixelqso-preview"
@@ -94,7 +95,12 @@ class PixelQSOTab:
         self.bridge = bridge
         self.open_editor = open_editor
         self.configure_editor = configure_editor
+        # RX partial copies must not be evicted by a busy operator sending
+        # many distinct cards. Give outgoing progress its own bounded decoder.
         self.receiver = CardTransferReceiver()
+        self.outgoing_receiver = CardTransferReceiver()
+        self.receive_history = None
+        self.receive_history_error = False
         self.cards = OrderedDict()     # identity -> {report, assembly, direction, sender}
         self.selected = None
         self.chat_card_keys = {}  # stable chat ids -> most recent artwork
@@ -121,6 +127,36 @@ class PixelQSOTab:
         plugin.on_tab_closed(self.closed)
         if hasattr(plugin, "on_card_clicked"):
             plugin.on_card_clicked(self.chat_clicked)
+
+    @staticmethod
+    def _card_key(kind, sender, report):
+        # Use the *full* transport identity, not just a visible card number.
+        # Matching copies share one Ragtime card; different artwork cannot
+        # masquerade as a verified combined image.
+        identity = frame_key(sender, report).encode("utf-8")
+        tag = hashlib.blake2s(identity, digest_size=12).hexdigest()
+        return "%s:%s" % (kind, tag)
+
+    def restore_receive_history(self):
+        """Rehydrate prior checked copies before Ragtime opens the tab.
+
+        Restoring the gallery is intentionally silent: old partial receptions
+        must not create new chat messages at every plugin restart.
+        """
+        if self.receive_history is not None:
+            return
+        self.receive_history = ReceiveHistory(self.plugin.call or "N0CALL")
+        restored = self.receive_history.replay(self.receiver)
+        for sender, path, assembly, report in restored:
+            key = self._card_key("rx", sender, report)
+            self.cards[key] = {"direction": "rx", "sender": sender,
+                               "assembly": assembly, "report": report, "path": path}
+            self.cards.move_to_end(key)
+        while len(self.cards) > 40:
+            self.cards.popitem(last=False)
+        if restored:
+            self.plugin.log("PixelQSO restored %d cached image(s) for copy combining" %
+                            len(restored))
 
     def _tab_supported(self):
         return self.plugin.ready and self.plugin.has_tabs
@@ -246,15 +282,35 @@ class PixelQSOTab:
         else:
             self.sent_frames += 1
         try:
-            assembly, report = self.receiver.feed(sender, data)
+            decoder = self.receiver if kind == "rx" else self.outgoing_receiver
+            assembly, report = decoder.feed(sender, data)
         except ValueError as exc:
             self.progress = "Ignored invalid artwork fragment: %s" % str(exc)[:80]
             self.updated()
             return
-        key = "%s:%s:%s" % (kind, sender, report["image_id"])
+        key = self._card_key(kind, sender, report)
+        # Same callsign and displayed card number alone are insufficient for
+        # copy combining. A changed image digest, dimensions or grid means
+        # different content; retaining separate partial pictures is safer.
+        other_content = (kind == "rx" and any(
+            prior["direction"] == "rx" and
+            prior["sender"].upper() == sender.upper() and
+            prior["report"]["card_id"] == report["card_id"] and
+            previous_key != key
+            for previous_key, prior in self.cards.items()))
+        if other_content:
+            report["combine_note"] = "different content identity; copies kept separate"
         self.cards[key] = {
             "direction": kind, "sender": sender, "assembly": assembly, "report": report,
+            "path": path,
         }
+        if kind == "rx" and self.receive_history is not None:
+            try:
+                self.receive_history.record(sender, path, data, report)
+            except OSError as exc:
+                if not self.receive_history_error:
+                    self.plugin.log("PixelQSO receive cache unavailable: %s" % exc)
+                    self.receive_history_error = True
         self.cards.move_to_end(key)
         # Keep up to 40 recent cards in the UI. The decoder bounds its own
         # 24 assemblies separately to avoid excessive memory use.
@@ -265,6 +321,11 @@ class PixelQSOTab:
         direction = "Received" if kind == "rx" else "Sending"
         self.progress = "%s card #%s from %s: %s" % (
             direction, report["card_id"], sender, report["color_stage"])
+        if other_content:
+            self.progress += " — different content; not combined"
+            self.plugin.log("PixelQSO card #%s from %s has a different content ID or grid; "
+                            "not combining checked fragments" %
+                            (report["card_id"], sender))
         self.updated()
         if kind == "rx" and getattr(self.plugin, "has_cards", False):
             self._chat_artwork(key, item=self.cards[key], path=path)
@@ -310,6 +371,8 @@ class PixelQSOTab:
             self.chat_card_keys.pop(next(iter(self.chat_card_keys)))
         complete = bool(report["exact"])
         state = "Verified image" if complete else "Receiving image - " + report["color_stage"]
+        if report.get("combine_note"):
+            state += " · different content; not combined"
         text = "PixelQSO from %s · card #%s · %s" % (item["sender"], report["card_id"], state)
         self.plugin.card(text[:200], tab=path if path in ("session", "broadcast") else "broadcast",
                          id=chat_id, call=item["sender"], picture=picture,

@@ -45,6 +45,38 @@ viewing received artwork, choose **Choose outgoing** or click a different outgoi
 thumbnail to return to preparing a send; the received card stays in Recent
 artwork. The action labels and styling remain Ragtime's native controls.
 
+### Copy combining across retransmissions and plugin restarts
+
+Ragtime passes independently checked PixelQSO PQI2 App fragments into the
+receiver. Repeated transmissions of **the same immutable artwork** accumulate
+complementary checked byte ranges: for example, one 36% copy plus a disjoint
+36% copy becomes 72%, and a complete image is promoted only after both
+whole-raster CRC32 and the content digest validate. Receive and transmit previews use separate bounded assembly caches, so a
+busy series of outgoing cards cannot evict an incomplete received image.
+Receiver state is also saved outside the plugin ZIP for **14 days**, bounded to 24 recent images and
+512 KiB, so a Ragtime/plugin restart no longer discards partial reception.
+The cache is isolated per local station callsign, uses a private file, and
+replays checked frames through the normal protocol decoder. It does not make
+a damaged/unverified RF frame into a valid fragment.
+
+By default the cache is under the user's data directory at
+`pixelqso/ragtime/receive-cache-CALL.json`. Set
+`PIXELQSO_RAGTIME_RX_CACHE=/some/path/receive.json` to choose a specific file,
+or `PIXELQSO_RAGTIME_RX_CACHE=off` to disable disk persistence (in-memory
+combining continues). The first 0.3.3 run cannot recover partial receptions
+from older versions, which did not save them; **later retransmissions** can
+then be combined. Historical cards are restored to the gallery without
+reposting stale chat cards. Ragtime itself does not preserve the chat-card
+update history across a plugin restart, so an old partial chat row may remain;
+the *new* chat row will show the combined coverage.
+
+Copies with the same sender and visible card number but **different content
+digests or incompatible raster metadata are deliberately kept separate**;
+the plugin reports why rather than risking a corrupt combined image. If a
+second transmission still shows the old coverage, look for
+`different content ID or grid` or `restored ... cached image(s)` in the plugin
+log to distinguish changed artwork from a lost prior receiver process.
+
 The gallery lists received and outgoing cards, shows partially verified imagery as fragments arrive, and retains bridge connection and transfer status. A clickable, paged row of saved-card thumbnails sits below the large artwork preview. The native tab draws enlarged artwork as solid **integer-aligned pixel rectangles** directly from PixelQSO palette indices, never by bilinear bitmap enlargement; chat cards use the same pixel-based drawing approach. An operator may queue **up to eight cards** in the native tab without waiting for the receiving station to acknowledge anything. The sender still submits **one App fragment at a time** and waits for Ragtime's **local transmitted** state before dispatching the next, to preserve card ordering and honor airtime/channel holds. This is not a recipient ACK. If Ragtime rejects a fragment, the current card stops and unsent queued cards are canceled with a visible reason. Successful local transmission does **not** imply reception by the destination; Ragtime's channel, operator-presence and airtime controls still apply.
 
 The tab uses the portable standard-library PQI2 decoder (in `pixelqso_transfer.py`) and emits PNG previews for Ragtime's canvas. It introduces no Qt dependency to the plugin. Full composition, animations, detailed artwork metadata and the advanced PixelQSO gallery remain in PixelQSO. Older Ragtime versions without chat-card or native-tab support retain the transport bridge and can open the external editor.

@@ -21,6 +21,12 @@ from pixelqso_transfer import fragment
 
 class NativePixelQSO(unittest.TestCase):
     def setUp(self):
+        # Keep the new persistent receive cache isolated for each test.
+        self._cache_dir = tempfile.TemporaryDirectory()
+        self._cache_env = patch.dict(os.environ, {
+            "PIXELQSO_RAGTIME_RX_CACHE": str(Path(self._cache_dir.name) / "receive.json"),
+        })
+        self._cache_env.start()
         # No ports or modems: use the actual Ragtime SDK's in-memory host.
         self.plugin, self.bridge = make_plugin(19100, 19300, start_bridge=False)
         self.fake = FakeRagtime(call="N0PXA", app=2, auto=False)
@@ -29,6 +35,8 @@ class NativePixelQSO(unittest.TestCase):
 
     def tearDown(self):
         self.plugin.stop()
+        self._cache_env.stop()
+        self._cache_dir.cleanup()
 
     def card_frames(self):
         card = SimpleNamespace(callsign="N0PXB", grid="CN85", card_id=12,

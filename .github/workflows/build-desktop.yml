@@ -60,6 +60,16 @@ jobs:
           "$app" --run-data2g-host --help
           "$app" --run-data2g-host --list-modes --kiss-bw 500
           "$app" --run-data2g-host --list-audio-devices
+      - name: Smoke test frozen Ragtime headless mode (no external Python)
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) app=dist/PixelQSO.exe ;;
+            *) app=dist/PixelQSO ;;
+          esac
+          python scripts/smoke_frozen_plugin.py --executable "$app"
+
       # Pin the SDK instead of silently changing plugin behavior when Ragtime
       # main moves. This same SDK revision is used in development and tests.
       - name: Test bundled-editor staging and integrity
@@ -109,6 +119,15 @@ jobs:
               ).hexdigest() == doc["sha256"]
           print("Standalone desktop executable reused verbatim in Ragtime ZIP")
           PYTEST
+          python - <<'PYTEST'
+          import pathlib, os, zipfile
+          pkg = pathlib.Path(os.environ["RUNNER_OS"])
+          name = ("pixelqso-ragtime-windows-x86_64.zip" if str(pkg) == "Windows"
+                  else "pixelqso-ragtime-linux-x86_64.zip")
+          with zipfile.ZipFile(name) as z:
+              z.extractall("plugin-smoke")
+          PYTEST
+          python scripts/smoke_frozen_plugin.py             --plugin-dir plugin-smoke/pixelqso
 
       - uses: actions/upload-artifact@v4
         if: runner.os != 'macOS'

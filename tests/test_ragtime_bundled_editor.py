@@ -106,6 +106,14 @@ class BundledEditorTests(unittest.TestCase):
             self.assertEqual(fake.errors, [])
             plugin.stop()
 
+    def test_frozen_ragtime_version_matches_standalone_pyproject(self):
+        from main import _version
+        version_file = self.home / "pyproject.toml"
+        version_file.write_text(chr(10).join(('[project]', 'version = "0.4.0b1"', '')))
+        with patch.object(sys, "frozen", True, create=True), patch.object(
+                sys, "_MEIPASS", str(self.home), create=True):
+            self.assertEqual(_version(), "0.4.0b1")
+
     def test_stage_restores_executable_mode_and_keeps_editor_outside_plugin(self):
         location = Path(bundled_editor.stage_editor())
         self.assertEqual(location.read_bytes(), self.editor.read_bytes())
@@ -202,7 +210,12 @@ class PluginBundleBuilder(unittest.TestCase):
             self.assertEqual(meta["version"], "0.4.0b1")
             self.assertEqual(json.loads(package.read("pixelqso/plugin.json"))["version"],
                              "0.4.0b1")
-            self.assertIn(b'VERSION = "0.4.0b1"', package.read("pixelqso/main.py"))
+            self.assertIn(b"def _version()", package.read("pixelqso/main.py"))
+            manifest = json.loads(package.read("pixelqso/plugin.json"))
+            self.assertEqual(manifest["run"], ["sh", "run-ragtime-plugin.sh"])
+            launcher = package.read("pixelqso/run-ragtime-plugin.sh")
+            self.assertIn(b"--ragtime-plugin", launcher)
+            self.assertIn(meta["sha256"].encode("ascii"), launcher)
             self.assertEqual(package.read("pixelqso/editor/PixelQSO"), app.read_bytes())
             self.assertIn("pixelqso/bundled_editor.py", package.namelist())
             self.assertLess(sum(entry.file_size for entry in package.infolist()),
@@ -217,6 +230,25 @@ class PluginBundleBuilder(unittest.TestCase):
                                        self.root / "wrong.zip",
                                        "unix", bundled_editor=path, architecture=arch())
         self.assertFalse((self.root / "wrong.zip").exists())
+
+    def test_windows_one_executable_serves_both_ragtime_and_editor(self):
+        app = self.root / "PixelQSO.exe"
+        app.write_bytes(b"MZ" + b"windows executable" * 17)
+        with patch.object(builder, "git_revision", return_value="c" * 40):
+            archive = builder.output_archive(
+                self.root / "ragtime", self.root / "windows-full.zip",
+                "windows", bundled_editor=app, architecture="x86_64")
+        with zipfile.ZipFile(archive) as z:
+            self.assertIsNone(z.testzip())
+            manifest = json.loads(z.read("pixelqso/plugin.json"))
+            metadata = json.loads(z.read("pixelqso/bundled-editor.json"))
+            self.assertEqual(manifest["run"],
+                             ["editor/PixelQSO.exe", "--ragtime-plugin"])
+            self.assertEqual(metadata["platform"], "windows")
+            self.assertEqual(metadata["version"], "0.4.0b1")
+            self.assertEqual(z.read("pixelqso/editor/PixelQSO.exe"),
+                             app.read_bytes())
+            self.assertNotIn("pixelqso/run-ragtime-plugin.sh", z.namelist())
 
     def test_too_large_fails_fast_without_loading_binary(self):
         app = self.root / "PixelQSO"

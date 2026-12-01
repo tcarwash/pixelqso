@@ -16,7 +16,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-PLUGIN_DIR = Path(__file__).resolve().parent
+# In the frozen --ragtime-plugin process, __file__ is inside PyInstaller's
+# ephemeral extraction directory. Ragtime supplies the *installed* plugin
+# directory in its child environment. GUI/editor subprocesses do not use this.
+PLUGIN_DIR = Path(os.environ.get("RAGTIME_PLUGIN_DIR") or
+                  Path(__file__).resolve().parent)
 MANIFEST_NAME = "bundled-editor.json"
 MAX_EDITOR_BYTES = 200 * 1024 * 1024
 COPY_CHUNK = 1024 * 1024

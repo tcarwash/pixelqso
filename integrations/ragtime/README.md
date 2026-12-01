@@ -51,11 +51,20 @@ manifest. Build this with Python 3.11+.
 installer release. macOS still needs tested signed `.app`-bundle staging.
 Existing releases up to v0.3.4 remain lightweight plugin ZIPs.
 
-**Important remaining dependency:** Ragtime's *Python plugin itself* still
-needs an available Python 3.8+ interpreter (and `py -3` on Windows). Bundling
-the frozen PixelQSO desktop editor removes the *second PixelQSO install*, but
-does not by itself embed a Python runtime for Ragtime's plugin SDK. The latter
-needs a separate release-gate decision for truly zero-prerequisite installs.
+**Integrated plugin startup:** The matching frozen PixelQSO executable also
+speaks Ragtime's JSON-RPC protocol when launched with
+`--ragtime-plugin`. The Linux plugin uses `sh run-ragtime-plugin.sh`,
+which verifies SHA-256 and restores its executable bit before starting
+that headless mode. The Windows plugin uses
+`editor/PixelQSO.exe --ragtime-plugin` and the executable restores its
+inherited stdin/stdout pipes without opening a console. This eliminates
+a separate Python interpreter requirement for bundled plugin users.
+Source/lightweight plugins continue to require Python 3.8+.
+
+Linux has passed an actual frozen executable hello/shutdown test and an
+extracted-Ragtime-ZIP test without starting Qt. Native Windows and macOS
+CI/GUI installation tests are still required before claiming public
+zero-dependency support on those systems.
 
 ### Installing or locating the optional editor
 

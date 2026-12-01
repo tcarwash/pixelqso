@@ -133,6 +133,27 @@ def output_archive(ragtime: Path, output: Path | None, platform: str,
             "size": size,
             "sha256": checksum,
         }
+        # Ragtime launches the *same frozen application* in its protocol
+        # mode. Do not require a separately installed Python interpreter.
+        # Its ZIP extractor doesn't preserve executable permissions on Unix:
+        # invoke a tiny /bin/sh script which hashes before chmod + exec.
+        if platform == "windows":
+            manifest["run"] = ["editor/PixelQSO.exe", "--ragtime-plugin"]
+        else:
+            script = (
+                "#!/bin/sh\n"
+                "set -eu\n"
+                "cd \"${RAGTIME_PLUGIN_DIR:-.}\"\n"
+                "bundle=./editor/PixelQSO\n"
+                "test -f \"$bundle\" || { echo 'PixelQSO plugin executable missing' >&2; exit 1; }\n"
+                "actual=$(sha256sum \"$bundle\")\n"
+                "actual=${actual%%%% *}\n"
+                "test \"$actual\" = '%s' || { echo 'PixelQSO plugin checksum mismatch' >&2; exit 1; }\n"
+                "chmod u+x \"$bundle\"\n"
+                "exec \"$bundle\" --ragtime-plugin\n"
+            ) % checksum
+            entries["pixelqso/run-ragtime-plugin.sh"] = script.encode("utf-8")
+            manifest["run"] = ["sh", "run-ragtime-plugin.sh"]
         entries["pixelqso/editor/" + executable] = payload
         entries["pixelqso/bundled-editor.json"] = (
             json.dumps(editor_metadata, sort_keys=True, indent=2) + "\n"
@@ -153,15 +174,9 @@ def output_archive(ragtime: Path, output: Path | None, platform: str,
                 raise ValueError("Duplicate plugin ZIP member: " + key)
             entries[key] = path.read_bytes()
     if bundled_editor is not None:
-        # The JSON manifest and plugin hello must report the same version as
-        # the standalone editor produced by this platform build.
-        main_source = entries["pixelqso/main.py"].decode("utf-8")
-        main_source, replacements = re.subn(
-            r'(?m)^VERSION = "[^"]+"$', 'VERSION = "%s"' % version,
-            main_source)
-        if replacements != 1:
-            raise ValueError("Could not update plugin runtime version for bundled editor")
-        entries["pixelqso/main.py"] = main_source.encode("utf-8")
+        # The headless *frozen* plugin reads pyproject.toml embedded in the
+        # executable for its hello version. It ignores the lightweight
+        # Python plugin's independent VERSION constant.
         entries["pixelqso/plugin.json"] = (
             json.dumps(manifest, indent=2) + "\n").encode("utf-8")
     unpacked = sum(len(data) for data in entries.values())

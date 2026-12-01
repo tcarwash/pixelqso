@@ -55,10 +55,18 @@ when constructing an integrated plugin. The bundled plugin's runtime
 greeting and manifest use that version, not an older independent
 lightweight-plugin version.
 
-**Outstanding prerequisite:** The native Ragtime SDK plugin still requires
-Python 3.8+ and a discoverable interpreter (py -3 on Windows). Bundling
-the frozen editor does not bundle the plugin's Python runtime. Resolve
-this before advertising completely dependency-free plugin installation.
+**Python-free bundled runtime:** The PyInstaller executable now implements
+both standalone GUI mode and --ragtime-plugin JSON-RPC mode. The integrated
+Linux plugin manifest uses sh plus a checksum-verifying launcher because
+Ragtime's ZIP extractor drops executable bits. Windows directly launches
+the same GUI-subsystem .exe in headless mode and restores inherited JSON-RPC
+stdin/stdout/stderr pipes when needed. The lightweight 0.3.4 plugin still
+requires Python and remains a separate compatibility path.
+
+Linux has passed a source-level and actual frozen executable JSON-RPC
+hello/shutdown smoke test, including through the extracted plugin ZIP.
+Windows is pending native CI verification; macOS .app packaging is pending.
+Do not claim zero-dependency support on those platforms until verified.
 
 Linux and Windows support single-file executables. macOS must preserve its signed `.app` bundle structure, executable mode and code-signing/quarantine semantics; treat it as a separately tested packaging target rather than flattening the application bundle.
 

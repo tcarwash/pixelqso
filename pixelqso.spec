@@ -11,10 +11,18 @@ elif sys.platform == "darwin":
     platform_icon = os.path.join(SPECPATH, "icon.icns")
 
 include_data2g_host = True
-bundled_datas = [(os.path.join(SPECPATH, "icon.png"), ".")]
+bundled_datas = [(os.path.join(SPECPATH, "icon.png"), "."),
+                 (os.path.join(SPECPATH, "pyproject.toml"), ".")]
 bundled_datas.extend(
     (path, "examples/starter-cards")
     for path in glob.glob(os.path.join(SPECPATH, "examples", "starter-cards", "*.json")))
+# The same frozen executable also runs Ragtime's stdlib-only native plugin.
+# Keep its starter artwork available in the onefile extraction directory;
+# never need a separately installed Python runtime or a second executable.
+bundled_datas.extend(
+    (path, "integrations/ragtime/starter")
+    for path in glob.glob(os.path.join(SPECPATH, "integrations", "ragtime",
+                                       "starter", "*.json")))
 bundled_binaries = []
 bundled_datas.extend(
     (path, "examples/stamps")
@@ -53,12 +61,27 @@ hidden = [
     "PySide6.QtNetwork",
     "PySide6.QtMultimedia",
     "PySide6.QtMultimediaWidgets",
+    # Ragtime's headless plugin runs from this *same* frozen executable.
+    # The plugin SDK and parser are imported dynamically from the plugin's
+    # own module path, so include those top-level modules in analysis.
+    "bridge",
+    "native_tab",
+    "editor_command",
+    "bundled_editor",
+    "receive_history",
+    "qso_archive",
+    "saved_cards",
+    "pixelqso_transfer",
+    "ragtime_plugin",
+    "ragtime_plugin.plugin",
+    "ragtime_plugin.tabs",
+    "ragtime_plugin.ui",
 ]
 hidden.extend(bundled_hidden)
 
 a = Analysis(
-    ["app.py"],
-    pathex=[SPECPATH],
+    ["pixelqso_desktop_entry.py"],
+    pathex=[SPECPATH, os.path.join(SPECPATH, "integrations", "ragtime")],
     binaries=bundled_binaries,
     datas=bundled_datas,
     hiddenimports=hidden,

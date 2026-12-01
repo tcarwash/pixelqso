@@ -63,6 +63,15 @@ def main() -> int:
     print("Installed PixelQSO App 2 in", folder)
     print("Enable it under Ragtime > Settings > Plugins; newly installed plugins are initially off")
     print("Python interpreter:", sys.executable)
+    # The bridge cannot silently install the separate Qt application.
+    from editor_command import resolve_command
+    command, reason = resolve_command()
+    if command:
+        print("Optional PixelQSO editor detected:", command[0])
+    else:
+        print("Optional PixelQSO editor unavailable:", reason)
+        print("The native card picker works. Install the standalone app if you")
+        print("want the editor, then choose PixelQSO > More > Configure editor.")
     return 0
 
 

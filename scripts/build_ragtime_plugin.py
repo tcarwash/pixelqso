@@ -101,7 +101,8 @@ def output_archive(ragtime: Path, output: Path | None, platform: str) -> Path:
         names = set(zf.namelist())
         essential = ("pixelqso/plugin.json", "pixelqso/main.py",
                      "pixelqso/bridge.py", "pixelqso/native_tab.py",
-                     "pixelqso/pixelqso_transfer.py", "pixelqso/ragtime_plugin/plugin.py",
+                     "pixelqso/pixelqso_transfer.py", "pixelqso/editor_command.py",
+                     "pixelqso/ragtime_plugin/plugin.py",
                      "pixelqso/ragtime_plugin/ui.py", "pixelqso/LICENSE-RAGTIME-SDK")
         for key in essential:
             if key not in names:

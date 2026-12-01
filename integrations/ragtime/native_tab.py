@@ -86,10 +86,11 @@ def paint_pixel_art(canvas, report, x, y, scale):
 class PixelQSOTab:
     """In-Ragtime companion gallery: full editing still lives in PixelQSO."""
 
-    def __init__(self, plugin, bridge, open_editor):
+    def __init__(self, plugin, bridge, open_editor, configure_editor=None):
         self.plugin = plugin
         self.bridge = bridge
         self.open_editor = open_editor
+        self.configure_editor = configure_editor
         self.receiver = CardTransferReceiver()
         self.cards = OrderedDict()     # identity -> {report, assembly, direction, sender}
         self.selected = None
@@ -104,7 +105,7 @@ class PixelQSOTab:
         self.image_ready = False
         self.sent_frames = 0
         self.received_frames = 0
-        self.progress = "Waiting for PixelQSO"
+        self.progress = "Ragtime artwork gallery ready — editor opens on demand"
         self._status = ""
         plugin.on_control(self.control)
         plugin.on_paint(self.paint)
@@ -148,6 +149,7 @@ class PixelQSOTab:
             ui.button("editor", "Open editor", tip="Create or change artwork in PixelQSO"),
             *([ui.button("cancel_reply", "Cancel reply")] if self.reply_to else []),
             ui.menu("more", "More", [
+                ui.item("setup", "Configure editor..."),
                 ui.item("active", "Mark operator present"),
                 ui.item("invite", "Invite a station", enabled=self.plugin.transport.broadcast_ready),
                 ui.item("call", "Request ragchew", enabled=self.plugin.transport.broadcast_ready),
@@ -478,6 +480,8 @@ class PixelQSOTab:
             return
         if control == "editor":
             self.open_editor()
+        elif control == "setup" and self.configure_editor:
+            self.configure_editor()
         elif control == "send":
             self.request_send()
         elif control == "cancel_reply":
@@ -485,7 +489,7 @@ class PixelQSOTab:
             self.progress = "Reply cancelled; no card sent"
             self.updated()
         elif control == "more":
-            if value in ("active", "invite", "call"):
+            if value in ("setup", "active", "invite", "call"):
                 self.control(tab, value, None, what)
         elif control == "active":
             self.plugin.operator_active()

@@ -1,6 +1,5 @@
 """Ragtime API 1 plugin for PixelQSO (App number 2)."""
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -13,12 +12,14 @@ try:
 except ImportError:
     sys.path.insert(0, os.path.dirname(HERE))
 
-from ragtime_plugin import Plugin, menu_item  # noqa: E402
+from ragtime_plugin import Plugin, menu_item, ui  # noqa: E402
 from bridge import PixelQSOBridge  # noqa: E402
 from native_tab import PixelQSOTab  # noqa: E402
+from editor_command import (resolve_command, parse_command, saved_command,
+                            save_command)  # noqa: E402
 
 APP = 2
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 
 def _pid_token(pid):
@@ -134,10 +135,18 @@ def make_plugin(command_port=None, kiss_port=None, *, start_bridge=True, auto_st
             if focus:
                 plugin.note("PixelQSO is already connected to the local bridge.")
             return
-        configured = os.environ.get("PIXELQSO_RAGTIME_APP", "").strip()
-        command = shlex.split(configured) if configured else [shutil.which("pixel-qso") or "pixel-qso"]
+        command, error = resolve_command()
         if not command:
-            plugin.log("PIXELQSO_RAGTIME_APP is empty")
+            # This is an optional application, not a failed Ragtime plugin.
+            # The native card picker, sending and inline receiving still work.
+            tab.progress = ("Editor unavailable; use More > Configure editor"
+                            if error else "Editor not installed")
+            tab.updated()
+            plugin.log("%s Native PixelQSO card exchange remains available. "
+                       "Install the standalone app or choose More > Configure editor." %
+                       (error or "Editor not installed."))
+            if focus:
+                configure_editor()
             return
         env = os.environ.copy()
         # PixelQSO connects to the plugin's loopback bridge, not a separate
@@ -167,13 +176,59 @@ def make_plugin(command_port=None, kiss_port=None, *, start_bridge=True, auto_st
                     plugin.log("PixelQSO launched, but PID file couldn't be written: %s" % exc)
             plugin.log("PixelQSO editor launched (pid %d)" % proc.pid)
         except (OSError, ValueError) as exc:
-            plugin.log("Cannot start PixelQSO: %s" % exc)
+            plugin.log("Cannot launch configured PixelQSO editor: %s" % exc)
+            tab.progress = "Cannot launch editor; use More > Configure editor"
+            tab.updated()
             if focus:
-                plugin.note("PixelQSO is not installed or couldn't start. Configure "
-                            "PIXELQSO_RAGTIME_APP or start it manually; loopback ports %d / %d." %
-                            (bridge.command_port, bridge.kiss_port))
+                configure_editor()
 
-    tab = PixelQSOTab(plugin, bridge, launch)
+    def configure_editor():
+        """A normal Ragtime dialog, not a system package installer."""
+        if not plugin.has_tabs:
+            plugin.note("Set PIXELQSO_RAGTIME_APP to the standalone editor's absolute path.")
+            return
+        tab.show()
+        existing = os.environ.get("PIXELQSO_RAGTIME_APP", "").strip() or saved_command()
+        plugin.ask(
+            "PixelQSO editor setup",
+            fields=[ui.text_field("command", "Launch command",
+                                  value=existing, max=512)],
+            text=("PixelQSO's editor is optional and installed separately. "
+                  "Enter its executable path (for example /home/user/pixelqso/.venv/bin/pixel-qso). "
+                  "Leave blank to use automatic detection. No packages are installed."),
+            tab="pixelqso", on_answer=save_editor_setup)
+
+    def save_editor_setup(values):
+        if not values:
+            return
+        raw = str(values.get("command", "")).strip()
+        if raw and not parse_command(raw):
+            plugin.tell("That executable was not found. Install PixelQSO first, then "
+                        "choose its full executable path (not the project directory).",
+                        tab="pixelqso")
+            return
+        try:
+            save_command(raw)
+        except (OSError, ValueError) as exc:
+            plugin.tell("Could not save PixelQSO editor setup: %s" % exc,
+                        tab="pixelqso")
+            return
+        # A process-level override remains authoritative by design.
+        if os.environ.get("PIXELQSO_RAGTIME_APP", "").strip():
+            plugin.note("PIXELQSO_RAGTIME_APP overrides saved editor setup. "
+                        "Unset it and restart Ragtime to use this preference.")
+            return
+        command, issue = resolve_command()
+        if command:
+            launch()
+        else:
+            tab.progress = "Editor unavailable; use More > Configure editor"
+            tab.updated()
+            plugin.tell((issue or "No editor found.") +
+                        " The native card picker works without the external app.",
+                        tab="pixelqso")
+
+    tab = PixelQSOTab(plugin, bridge, launch, configure_editor)
     bridge.on_activity = tab.activity
 
     @plugin.on_ready
@@ -188,7 +243,10 @@ def make_plugin(command_port=None, kiss_port=None, *, start_bridge=True, auto_st
         if start_bridge:
             try:
                 bridge.start()
-                if auto_start_editor and os.environ.get("PIXELQSO_RAGTIME_AUTOSTART", "1").strip() != "0":
+                # The native PixelQSO tab is fully useful on its own. Only
+                # open the optional Qt editor when an operator requests it,
+                # unless they explicitly opt in to legacy autostart.
+                if auto_start_editor and os.environ.get("PIXELQSO_RAGTIME_AUTOSTART", "0").strip() == "1":
                     launch(focus=False)
             except OSError as exc:
                 plugin.log("PixelQSO loopback bind failed: %s" % exc)

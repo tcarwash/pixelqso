@@ -6,13 +6,29 @@ The bridge exposes an intentionally limited local Data2G command/KISS interface 
 
 ## Install
 
-Requires Ragtime **main** with plugin API 1 and native tabs (Python SDK 1.2+), Python 3.8+ for the bridge, and PixelQSO installed (Python 3.11+ if running PixelQSO from source). From the Ragtime checkout:
+Requires Ragtime **main** with plugin API 1 and native tabs (Python SDK 1.2+), and Python 3.8+ for the bridge. **The standalone PixelQSO editor is optional** (Python 3.11+ when installed from source) and **not included in the plugin ZIP**. The Ragtime card picker, send/reply and reception work without a separately installed editor. Install from Ragtime Settings > Plugins > Install plugin… (select the PixelQSO ZIP), or use the source installer from a Ragtime checkout:
 
     python3 plugins/python/install.py plugins/python/pixelqso
 
 Enable PixelQSO under Ragtime Settings > Plugins. The adapter listens only on loopback **127.0.0.1:18300** (command) and **127.0.0.1:18100** (KISS). Run Ragtime and PixelQSO on the same computer.
 
-The plugin opens its native **PixelQSO** tab in Ragtime's tab strip at startup via the documented `tab.open` API, without stealing focus; select that tab whenever you want it, even if no station has been heard. The station context menu's **PixelQSO > PixelQSO gallery in Ragtime** remains available. Choose **Open PixelQSO editor** in the gallery or station menu to raise the full separate editor. If pixel-qso is installed on PATH, the plugin launches it with the existing PixelQSO environment overrides: Data2G remote host 127.0.0.1, ports 18300/18100 and Ragtime's callsign. PixelQSO should automatically connect if that identity is valid. **Enabling or restarting the plugin starts PixelQSO automatically if the editor isn't already running.** It records the editor PID and process-start token so restarting the bridge reuses the existing editor (and its unsaved artwork) without opening a competing KISS client. If the app lives elsewhere, set `PIXELQSO_RAGTIME_APP` in Ragtime's environment to a quoted program command before launching Ragtime (e.g., an absolute path to the executable, or `'/path/to/venv/bin/python /path/to/pixelqso_stream/app.py'`). The editor must be installed or its startup command configured; the plugin log reports launch errors. Set `PIXELQSO_RAGTIME_AUTOSTART=0` before launching Ragtime to disable editor auto-start. Disabling/restarting the bridge never forcibly closes an existing editor window.
+The plugin opens its native **PixelQSO** tab in Ragtime without stealing focus. The separate PixelQSO editor launches **only when the operator chooses Open editor** (or explicitly enables legacy autostart). When launched, it connects to the bridge on 127.0.0.1, command 18300 / KISS 18100, using Ragtime's callsign. The plugin does not assume the literal command `pixel-qso` is on PATH: it discovers `pixel-qso` and `pixelqso` executables on PATH, in user-local directories, uv/pipx tool installs, and source virtual environments near the plugin.
+
+### Installing or locating the optional editor
+
+For a new machine, install the full PixelQSO application separately with its platform prerequisites (see the root README). For example, with uv installed:
+
+```sh
+uv tool install git+https://github.com/tcarwash/pixelqso.git
+```
+
+This creates the `pixel-qso` and `pixelqso` commands. If installed with `uv sync` in an existing source checkout, the launcher normally lives at `/path/to/pixelqso/.venv/bin/pixel-qso` (Windows: `C:/path/to/pixelqso/.venv/Scripts/pixel-qso.exe`).
+
+If automatic discovery cannot find the standalone editor, open Ragtime's **PixelQSO** tab and choose **More > Configure editor…**. Enter the **full executable path**, quoting paths with spaces. The launch preference is saved outside the plugin directory in the user's config directory, so reinstalling or updating the ZIP does not lose it. The **Open editor** action opens the same setup dialog if no application is detected. This setting does **not** install packages or run a shell; it validates the executable before accepting it. Clearing the field returns to automatic discovery.
+
+Advanced users may set `PIXELQSO_RAGTIME_APP` in Ragtime's environment to an executable and optional arguments; it overrides the saved preference. Set `PIXELQSO_RAGTIME_AUTOSTART=0` to disable launching the editor when the plugin starts. The editor may also be started manually. A connected editor is reused rather than replaced; restarting the Ragtime plugin does **not** kill it.
+
+When no editor exists, the plugin logs an **optional editor unavailable** message, provides in-app setup instructions, and keeps Ragtime's native card workflow active. Missing the standalone executable does not fail the Ragtime plugin.
 
 Alternatively start PixelQSO yourself: use the Data2G backend, remote Data2G host, 127.0.0.1, command port 18300, KISS port 18100, and the **same callsign as Ragtime**. Set `PIXELQSO_RAGTIME_OPERATOR_ACTIVITY=1` in PixelQSO's environment when using a version with the bridge's manual-send integration. Older builds still connect, but to authorize a send, first open the native PixelQSO tab and click **I'm here — allow manual send**. A manual PixelQSO Send card click in the updated integration sends an operator-activity notification before its first frame. Automatic cardcasting does *not* impersonate the operator.
 
@@ -54,7 +70,9 @@ Optional environment variables in the Ragtime process:
 | --- | --- | --- |
 | PIXELQSO_RAGTIME_COMMAND_PORT | 18300 | Local command TCP listener |
 | PIXELQSO_RAGTIME_KISS_PORT | 18100 | Local KISS TCP listener |
-| PIXELQSO_RAGTIME_APP | pixel-qso | Command used by Open PixelQSO |
+| PIXELQSO_RAGTIME_APP | automatic discovery | Optional command override (wins over saved setup) |
+| PIXELQSO_RAGTIME_AUTOSTART | 0 | Set to 1 to opt in to launching the editor at plugin startup |
+| PIXELQSO_RAGTIME_EDITOR_CONFIG | user config directory | Override the path used for saved editor setup |
 
 Ports must differ and must be free before enabling the plugin.
 

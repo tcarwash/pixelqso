@@ -84,6 +84,7 @@ class Sent:
         self.time = None
         self.made = None
         self.lost = False       # the paired fake didn't hear it (lose_next)
+        self.ride_until = None  # waits for a burst going anyway until then
 
     def __repr__(self):
         return "Sent(%d, %s to %s, %r, %s)" % (self.id, self.path, self.to, self.data, self.state)
@@ -128,12 +129,14 @@ class FakeRagtime:
         self.partner_has_app = None
         self.seconds_left = 60.0
         self.window_s = 600
+        self.bytes_per_s = 20.0     # a slow gear's
         self.seals = seals
         self._lose = 0
 
         # What the plugin did.
         self.sent = []          # every Sent, in order
         self.notes = []         # (tab, text, call)
+        self.cards = []         # chat.card params as shown; one sent again under its id replaces it
         self.menu = []
         self.menu_for = {}
         self.call_requests = []  # (call, why)
@@ -255,6 +258,7 @@ class FakeRagtime:
             "menu.set": self._menu_set,
             "menu.set_for": self._menu_set_for,
             "chat.note": self._note,
+            "chat.card": self._card,
             "session.request_call": self._request_call,
             "operator.active": self._operator_active,
         }.get(method)
@@ -284,6 +288,7 @@ class FakeRagtime:
             "max_data": self.limits(),
             "seals": bool(self.seals),
             "tabs": True,
+            "cards": True,
             "theme": self._theme_value(),
         })
         self.notify("transport", self.transport())
@@ -304,9 +309,12 @@ class FakeRagtime:
         notice = p.get("notice", "")
         start = p.get("start", False)
         sealed = p.get("sealed", False)
+        ride_s = p.get("ride_s", 0)
         if not isinstance(to, str) or not isinstance(notice, str) or not isinstance(start, bool) \
                 or not isinstance(sealed, bool):
             return self._refuse(rid, "send", INVALID_PARAMS, "to, notice, start, sealed")
+        if isinstance(ride_s, bool) or not isinstance(ride_s, (int, float)) or not 0 <= ride_s <= 600:
+            return self._refuse(rid, "send", INVALID_PARAMS, "ride_s must be a number of seconds from 0 to 600")
         sealed = sealed and path == "broadcast"
         mid = self._next_id
         self._next_id += 1
@@ -341,6 +349,8 @@ class FakeRagtime:
             return reject(reason, retry, after_s)
 
         s = Sent(mid, path, to or None, data, notice or None, start, sealed)
+        if ride_s and path == "broadcast" and not sealed:
+            s.ride_until = self.clock.wall() + ride_s
         self.sent.append(s)
         self._answer(rid, {"id": mid, "state": "accepted"})
         self._queue(s)
@@ -387,6 +397,33 @@ class FakeRagtime:
             return self._refuse(rid, "chat.note", INVALID_PARAMS, "tab and text")
         self.notes.append((tab, text, p.get("call")))
         self._answer(rid, {})
+
+    def _card(self, rid, p):
+        why = check_card(p)
+        if why:
+            return self._refuse(rid, "chat.card", INVALID_PARAMS, why)
+        card = dict(p)
+        for i, shown in enumerate(self.cards):
+            if card.get("id") and shown.get("id") == card["id"]:
+                self.cards[i] = card
+                break
+        else:
+            self.cards.append(card)
+        self._answer(rid, {})
+
+    def card(self, id):
+        """The card shown under `id`, as last sent, or None."""
+        for c in self.cards:
+            if c.get("id") == id:
+                return c
+        return None
+
+    def click_card(self, id, button="", tab=None):
+        """The operator clicks card `id`'s picture, or its button `button`."""
+        card = self.card(id)
+        if tab is None:
+            tab = card.get("tab", "broadcast") if card else "broadcast"
+        self.notify("card.clicked", {"tab": tab, "id": id, "button": button})
 
     def _request_call(self, rid, p):
         call = p.get("call")
@@ -587,30 +624,49 @@ class FakeRagtime:
 
     # --- The air ----------------------------------------------------------
 
-    def transmit(self):
+    def transmit(self, riding=False):
         """Send everything waiting that isn't held: transmitted, and in a
-        ragchew delivered too. A paired fake hears it. True if anything
-        went."""
+        ragchew delivered too. A paired fake hears it. A message waiting to
+        ride along (ride_s) goes only with another on D2G, or once its
+        time is up. True if anything went."""
         did = False
-        for s in self.sent:
-            if s.state != "queued" or self.held.get(s.path):
-                continue
-            if not self.host_up or (s.path == "session" and not self.partner):
-                continue
-            did = True
-            s.state = "transmitted"
-            s.time = self.clock.wall()
-            s.made = s.time
-            self.notify("send.state", {"id": s.id, "state": "transmitted", "time": s.time, "made": s.made})
-            if self._lose > 0 and s.path == "broadcast":
-                self._lose -= 1
-                s.lost = True
-            elif self.peer is not None:
-                self.peer._heard_from(self, s)
-            if s.path == "session":
-                s.state = "delivered"
-                self.notify("send.state", {"id": s.id, "state": "delivered"})
+        now = self.clock.wall()
+        burst = riding
+        for rider in (False, True):
+            if rider and not burst:
+                break
+            for s in self.sent:
+                if s.state != "queued" or self.held.get(s.path):
+                    continue
+                if not self.host_up or (s.path == "session" and not self.partner):
+                    continue
+                waits = s.ride_until is not None and now < s.ride_until
+                if waits != rider:
+                    continue
+                if s.path == "broadcast":
+                    burst = True
+                self._go(s)
+                did = True
         return did
+
+    def chat_line(self):
+        """The operator sends a chat line on D2G: what waits to ride along
+        goes in its burst."""
+        return self.transmit(riding=True)
+
+    def _go(self, s):
+        s.state = "transmitted"
+        s.time = self.clock.wall()
+        s.made = s.time
+        self.notify("send.state", {"id": s.id, "state": "transmitted", "time": s.time, "made": s.made})
+        if self._lose > 0 and s.path == "broadcast":
+            self._lose -= 1
+            s.lost = True
+        elif self.peer is not None:
+            self.peer._heard_from(self, s)
+        if s.path == "session":
+            s.state = "delivered"
+            self.notify("send.state", {"id": s.id, "state": "delivered"})
 
     def lose_next(self, n=1):
         """The next `n` messages on D2G go on the air but the paired fake
@@ -689,7 +745,8 @@ class FakeRagtime:
             "host": "up" if self.host_up else "down",
             "broadcast": b,
             "session": s,
-            "budget": {"seconds_left": self.seconds_left, "window_s": self.window_s},
+            "budget": {"seconds_left": self.seconds_left, "window_s": self.window_s,
+                       "bytes_per_s": self.bytes_per_s},
         }
 
     def _transport_changed(self):
@@ -701,6 +758,21 @@ class FakeRagtime:
 
     def raise_window(self):
         self.notify("window.raise", {})
+
+    def open_notice(self, data, sender, notice="", to=None, path="broadcast", time=None, ours=False):
+        """The operator clicks the plugin's name on a notice line: one
+        heard from `sender`, or ours (`ours`, sender our call)."""
+        p = {
+            "path": path,
+            "from": sender,
+            "notice": notice,
+            "time": self.clock.wall() if time is None else time,
+            "data": b64encode(data),
+            "ours": bool(ours),
+        }
+        if to:
+            p["to"] = to
+        self.notify("notice.opened", p)
 
     def set_host(self, up):
         self.host_up = bool(up)
@@ -752,6 +824,11 @@ class FakeRagtime:
         for name in Theme.NAMES:
             v[name] = getattr(self.theme, name)
         return v
+
+    def set_gear(self, bytes_per_s):
+        """The gear changes: `budget.bytes_per_s` (None for unknown)."""
+        self.bytes_per_s = bytes_per_s
+        self._transport_changed()
 
     def set_seals(self, may):
         """The operator ticks or unticks May seal."""
@@ -852,8 +929,9 @@ _DARK = {"window": "#2d2d2d", "text": "#ffffff", "face": "#242424", "face_text":
          "grey": "#919191", "highlight": "#15539e", "highlight_text": "#ffffff"}
 _ID = re.compile(r"^[A-Za-z0-9._:-]{1,32}$")
 _COLOUR = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
-_KINDS = ("button", "choice", "menu", "check", "label", "entry", "slider", "list", "space", "stretch")
-_NEEDS_ID = ("button", "choice", "menu", "check", "entry", "slider", "list")
+_KINDS = ("button", "choice", "menu", "check", "label", "entry", "slider", "list", "table", "space", "stretch")
+_NEEDS_ID = ("button", "choice", "menu", "check", "entry", "slider", "list", "table")
+MAX_TABLE_COLUMNS = 12
 _ANCHORS = ("nw", "n", "ne", "w", "c", "e", "sw", "s", "se")
 
 
@@ -912,6 +990,15 @@ def _check_controls(controls, where):
             rows = c.get("rows") or []
             if len(rows) > MAX_LIST_ROWS or any(not isinstance(r, dict) or not r.get("id") for r in rows):
                 return "%s: a list's rows need ids, 2000 at most" % where
+        elif kind == "table":
+            columns = c.get("columns")
+            if not isinstance(columns, list) or not 1 <= len(columns) <= MAX_TABLE_COLUMNS \
+                    or any(not isinstance(k, (str, dict)) for k in columns):
+                return "%s: a table has 1 to 12 columns" % where
+            rows = c.get("rows") or []
+            if len(rows) > MAX_LIST_ROWS or any(not isinstance(r, dict) or not r.get("id")
+                                                or not isinstance(r.get("cells"), list) for r in rows):
+                return "%s: a table's rows need ids and cells, 2000 at most" % where
         elif "items" in c:
             why = _check_popup(c["items"])
             if why:
@@ -1031,6 +1118,54 @@ def check_ops(ops):
             depth -= 1
             if depth < 0:
                 return "op %d pops more than was pushed" % i
+    return None
+
+
+MAX_CARD_WIDTH = 480
+MAX_CARD_HEIGHT = 360
+MAX_CARD_OPS = 20000
+MAX_CARD_BUTTONS = 4
+MAX_CARD_LABEL = 24
+
+
+def check_card(p):
+    """None when Ragtime would take these chat.card params, else why not."""
+    tab, text = p.get("tab"), p.get("text")
+    if tab not in ("broadcast", "session"):
+        return "chat.card needs tab, broadcast or session"
+    if not isinstance(text, str) or len(text) > MAX_NOTE or not _plain(text):
+        return "a card's text is plain, at most 200 characters"
+    if p.get("id") is not None and not _valid_id(p["id"]):
+        return "a card's id is letters, digits and -_.: (32 at most)"
+    pic = p.get("picture")
+    if pic is not None:
+        w = pic.get("width") if isinstance(pic, dict) else None
+        h = pic.get("height") if isinstance(pic, dict) else None
+        if not (_number(w) and _number(h) and 1 <= w <= MAX_CARD_WIDTH and 1 <= h <= MAX_CARD_HEIGHT):
+            return "a card's picture is 1 to 480 units wide and 1 to 360 high"
+        if "ops" not in pic:
+            return "a card's picture needs ops"
+        ops = pic["ops"]
+        if isinstance(ops, list) and len(ops) > MAX_CARD_OPS:
+            return "a card's picture: more than %d ops" % MAX_CARD_OPS
+        why = check_ops(ops)
+        if why:
+            return "a card's picture: " + why
+        if "background" in pic and not _colour(pic["background"]):
+            return "a card's background is a colour"
+    buttons = p.get("buttons")
+    if buttons is not None:
+        if not isinstance(buttons, list) or len(buttons) > MAX_CARD_BUTTONS:
+            return "a card has at most 4 buttons"
+        for b in buttons:
+            label = b.get("label") if isinstance(b, dict) else None
+            if not (isinstance(b, dict) and _valid_id(b.get("id")) and isinstance(label, str) and label
+                    and len(label) <= MAX_CARD_LABEL and _plain(label)):
+                return "a card's button has an id and a label of at most 24 characters"
+    if not text and pic is None:
+        return "a card needs text or a picture"
+    if not p.get("id") and buttons:
+        return "a card with buttons needs an id"
     return None
 
 

@@ -63,6 +63,8 @@ class RagtimePluginDelivery(unittest.TestCase):
             self.assertEqual(json.loads((target / "plugin.json").read_text())["run"],
                              ["python3", "main.py"])
             self.assertTrue((target / "ragtime_plugin/__init__.py").is_file())
+            self.assertTrue((target / "saved_cards.py").is_file())
+            self.assertTrue((target / "starter/cq-radio.json").is_file())
             env = dict(os.environ)
             env.pop("PYTHONPATH", None)
             env["PYTHONNOUSERSITE"] = "1"
@@ -110,6 +112,8 @@ print('Manifest-installed PixelQSO works without an external Ragtime SDK')
                         files = set(z.namelist())
                         self.assertTrue(all(file.startswith("pixelqso/") for file in files))
                         self.assertIn("pixelqso/native_tab.py", files)
+                        self.assertIn("pixelqso/saved_cards.py", files)
+                        self.assertIn("pixelqso/starter/cq-radio.json", files)
                         self.assertIn("pixelqso/pixelqso_transfer.py", files)
                         self.assertIn("pixelqso/bridge.py", files)
                         self.assertIn("pixelqso/ragtime_plugin/plugin.py", files)

@@ -181,6 +181,7 @@ def make_plugin(command_port=None, kiss_port=None, *, start_bridge=True, auto_st
         plugin.set_menu([
             menu_item("show", "PixelQSO gallery in Ragtime"),
             menu_item("editor", "Open PixelQSO editor"),
+            menu_item("send", "Send a PixelQSO card", needs="broadcast"),
             menu_item("invite", "Invite to exchange artwork", needs="broadcast"),
             menu_item("ragchew", "Ask for a ragchew", needs="broadcast"),
         ])
@@ -220,6 +221,8 @@ def make_plugin(command_port=None, kiss_port=None, *, start_bridge=True, auto_st
             tab.show()
         elif item == "editor":
             launch()
+        elif item == "send":
+            tab.request_send(call)
         elif item == "invite" and call:
             plugin.send(b"", path="broadcast", to=call, start=True,
                         notice="invites %s to swap PixelQSO cards" % call)

@@ -113,10 +113,10 @@ class PixelQSOBridge:
         self._busy = False
         self.on_activity = None  # optional native-tab callback on plugin thread
 
-    def _activity(self, kind, sender, payload):
+    def _activity(self, kind, sender, payload, path="broadcast"):
         if self.on_activity is not None:
             try:
-                self.on_activity(kind, sender, payload)
+                self.on_activity(kind, sender, payload, path)
             except Exception as exc:
                 self.plugin.log("PixelQSO tab update failed: %r" % exc)
 
@@ -215,6 +215,7 @@ class PixelQSOBridge:
                 return
         self._pending = None
         self._mark_busy(False)
+        self._activity("link", "", b"")
 
     def _command_reset(self, conn):
         with self._lock:
@@ -224,6 +225,7 @@ class PixelQSOBridge:
             self._fail("PixelQSO command client changed during a transfer")
         else:
             self._mark_busy(False)
+        self._activity("link", "", b"")
 
     def _send_bytes(self, conn, data):
         if conn is None:
@@ -286,6 +288,7 @@ class PixelQSOBridge:
                 conn.close()
             except OSError:
                 pass
+            self.plugin.call_soon(self._activity, "link", "", b"")
 
     def _command_request(self, request):
         if request == "VERSION":
@@ -356,6 +359,7 @@ class PixelQSOBridge:
                 conn.close()
             except OSError:
                 pass
+            self.plugin.call_soon(self._activity, "link", "", b"")
 
     def _enqueue(self, generation, tag, payload):
         # Always invoked on the plugin's thread, never a socket reader.
@@ -386,7 +390,7 @@ class PixelQSOBridge:
                          "path": path, "partner": self.plugin.partner if path == "session" else None,
                          "since": self.plugin._clock()}
         self._mark_busy(True)
-        self._activity("tx", self.plugin.call, payload)
+        self._activity("tx", self.plugin.call, payload, path)
         # Ragtime may budget-throttle or hold a message for several minutes.
         self.plugin.after(MAX_WAIT_S, self._expire, ticket)
         # PixelQSO's automatic cardcasting must NOT manufacture operator
@@ -525,7 +529,7 @@ class PixelQSOBridge:
         if not message.data:
             # Ragtime already renders invitation/notice-only App records.
             return
-        self._activity("rx", message.sender, message.data)
+        self._activity("rx", message.sender, message.data, message.path)
         with self._lock:
             conn = self._kiss
             opened = self._opened_call is not None

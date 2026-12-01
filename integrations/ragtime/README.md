@@ -1,113 +1,30 @@
-# PixelQSO for Ragtime (plugin API 1)
+# PixelQSO for Ragtime (plugin API 1, tabs + chat cards on current main)
 
 This plugin carries PixelQSO's existing image-card frames through Ragtime's native App record number 2. It is a transport bridge, **not an additional modem**. Ragtime alone owns data2g-host, sound, PTT, RF, channel access and plugin airtime limits. PixelQSO retains its normal card editor, artwork, partial previews, animation links, gallery and QSO workflows.
 
 The bridge exposes an intentionally limited local Data2G command/KISS interface that unmodified PixelQSO can connect to, and carries the resulting bytes as Ragtime App records.
 
-## Install directly from `plugin.json` (source checkout)
+## Install
 
-For Ragtime builds that accept a selected `plugin.json` file, clone or download
-this PixelQSO repository and use **Settings → Plugins → Install plugin…** to
-select **`integrations/ragtime/plugin.json`**. Ragtime copies the complete
-plugin directory to its data folder; this source tree now carries the
-`ragtime_plugin` Python SDK 1.2.0 and its original MIT license **inside**
-`integrations/ragtime/`, so no Ragtime checkout or manual Python package
-installation is needed. Enable PixelQSO in the Plugins list after installation.
-Python 3.8+ must be available as `python3` on PATH; installing the optional
-full PixelQSO editor is separate.
+Requires Ragtime **main** with plugin API 1 and native tabs (Python SDK 1.2+), Python 3.8+ for the bridge, and PixelQSO installed (Python 3.11+ if running PixelQSO from source). From the Ragtime checkout:
 
-**Compatibility note:** Ragtime `main` at commit `7e2ed21` has an installer
-file-picker bug: the GUI passes the selected filename to a helper that expects
-a directory, so a raw `plugin.json` can be rejected before PixelQSO is copied.
-This is an upstream Ragtime issue, not a plugin API requirement. A minimal
-[upstream fix has been proposed as Ragtime PR #227](https://github.com/baitisj/ragtime/pull/227).
-Until that fix is available in your Ragtime build, use the existing **ZIP
-installation** (below) or the source `install.py` command (further below).
-On Windows, the Windows ZIP is also the recommended method because it specifies the `py -3`
-launcher instead of requiring `python3` on PATH.
+    python3 plugins/python/install.py plugins/python/pixelqso
 
-## Install from a downloadable ZIP
+Enable PixelQSO under Ragtime Settings > Plugins. The adapter listens only on loopback **127.0.0.1:18300** (command) and **127.0.0.1:18100** (KISS). Run Ragtime and PixelQSO on the same computer.
 
-Download the Ragtime plugin from the
-[PixelQSO Ragtime plugin v0.2.0 release](https://github.com/tcarwash/pixelqso/releases/tag/ragtime-plugin-v0.2.0):
+The plugin opens its native **PixelQSO** tab in Ragtime's tab strip at startup via the documented `tab.open` API, without stealing focus; select that tab whenever you want it, even if no station has been heard. The station context menu's **PixelQSO > PixelQSO gallery in Ragtime** remains available. Choose **Open PixelQSO editor** in the gallery or station menu to raise the full separate editor. If pixel-qso is installed on PATH, the plugin launches it with the existing PixelQSO environment overrides: Data2G remote host 127.0.0.1, ports 18300/18100 and Ragtime's callsign. PixelQSO should automatically connect if that identity is valid. **Enabling or restarting the plugin starts PixelQSO automatically if the editor isn't already running.** It records the editor PID and process-start token so restarting the bridge reuses the existing editor (and its unsaved artwork) without opening a competing KISS client. If the app lives elsewhere, set `PIXELQSO_RAGTIME_APP` in Ragtime's environment to a quoted program command before launching Ragtime (e.g., an absolute path to the executable, or `'/path/to/venv/bin/python /path/to/pixelqso_stream/app.py'`). The editor must be installed or its startup command configured; the plugin log reports launch errors. Set `PIXELQSO_RAGTIME_AUTOSTART=0` before launching Ragtime to disable editor auto-start. Disabling/restarting the bridge never forcibly closes an existing editor window.
 
-- **Linux/macOS:** `pixelqso-ragtime-0.2.0.zip` (Python command `python3`)
-- **Windows:** `pixelqso-ragtime-0.2.0-windows.zip` (Python Launcher command `py -3`)
+Alternatively start PixelQSO yourself: use the Data2G backend, remote Data2G host, 127.0.0.1, command port 18300, KISS port 18100, and the **same callsign as Ragtime**. Set `PIXELQSO_RAGTIME_OPERATOR_ACTIVITY=1` in PixelQSO's environment when using a version with the bridge's manual-send integration. Older builds still connect, but to authorize a send, first open the native PixelQSO tab and click **I'm here — allow manual send**. A manual PixelQSO Send card click in the updated integration sends an operator-activity notification before its first frame. Automatic cardcasting does *not* impersonate the operator.
 
-Open **Ragtime → Settings → Plugins → Install plugin…**, select the downloaded
-ZIP, then enable **PixelQSO**. This uses the same installable ZIP contract as
-[Radio Arcade for Ragtime](https://github.com/tcarwash/radio_arcade/releases/tag/ragtime-plugin-v0.2.0):
-exactly one plugin-ID root folder, App/API manifest, native-tab Python code,
-compatible Ragtime SDK, upstream SDK license and platform-specific launcher.
-No checkout, pip installation or Qt library is needed to **receive and preview
-artwork in the Ragtime tab**. Python 3.8 or newer must be installed and
-available as `python3` or `py -3` from Ragtime's environment.
+## Native Ragtime tab (current main)
 
-Both installation methods copy the complete Ragtime Python SDK alongside
-the plugin. The source manifest carries the SDK directly; ZIPs explicitly
-bundle Ragtime's SDK from the checkout supplied to the release builder.
+PixelQSO provides a **native Ragtime tab** through the published plugin UI API. A user can select a saved card, see a large preview, and press **Send card...** to send it from Ragtime (the standalone editor is *not* required for that step). Saved artwork comes from the PixelQSO data directory's `cards` and `sent-cards` folders, with several bundled starter cards for a fresh install. Only static images using PixelQSO's standard palettes are offered in the simple picker; animations and editing stay in the full PixelQSO application.
 
-The ZIP deliberately **does not include the full PixelQSO desktop editor**.
-To compose/send cards, separately install or run [PixelQSO](https://github.com/tcarwash/pixelqso)
-with Python 3.11+ and its desktop dependencies. The native tab's **Open PixelQSO
-editor** command launches `pixel-qso` from PATH. Set `PIXELQSO_RAGTIME_APP`
-in Ragtime's environment if the editor is elsewhere. The plugin automatically
-configures the launched editor's local command/KISS port, callsign, manual-send
-operator activity and unexpected-disconnect reconnect. Existing manual editor
-sessions can connect to the plugin's loopback Data2G endpoint instead.
+Choose **PixelQSO > Send a PixelQSO card** from a Ragtime station context menu to prefill the destination callsign. In an incoming image's **chat card**, choose **View in gallery** to inspect the card or **Reply with card** to send a saved image addressed to that sender, without leaving Ragtime. These actions use Ragtime's existing plugin APIs, including `chat.card` from upstream PR #231. The chat card updates in place as checked fragments arrive; only a whole-image checksum/content match is labeled **Verified image**.
 
-Installing a newer ZIP through Ragtime updates the plugin program without
-deleting saved per-plugin data. If a previous install is running, restart it
-from Ragtime's plugin settings. The addon itself never controls sound, modem,
-PTT, radio or RF: Ragtime retains that authority.
+The gallery lists received and outgoing cards, shows partially verified imagery as fragments arrive, and retains bridge connection and transfer status. The sender queues **one App fragment at a time** and waits for Ragtime to confirm local transmission before sending the next. Successful local transmission does **not** imply reception by the destination; Ragtime's channel, operator-presence and airtime controls still apply.
 
-## Install from a working tree (development)
-
-From the **PixelQSO** repository, install the same App 2 native-tab plugin
-against a Ragtime checkout with the Python SDK:
-
-```sh
-python3 integrations/ragtime/install.py --ragtime ../ragtime
-```
-
-To build reproducible release ZIPs (no machine-specific interpreter path):
-
-```sh
-python3 scripts/build_ragtime_plugin.py --ragtime ../ragtime
-python3 scripts/build_ragtime_plugin.py --ragtime ../ragtime --platform windows
-```
-
-The result is under `dist/`. Use `--to /path/to/plugin/folder` or
-`--config /path/to/ragtime.ini` with the development installer as needed.
-For the two-station fake-air test use the separate Ragtime integration
-worktree's `scripts/pixelqso-two-station-mock.py`.
-
-The adapter listens only on loopback **127.0.0.1:18300** (command) and
-**127.0.0.1:18100** (KISS); both applications must run on the same machine.
-Alternatively start PixelQSO yourself with the Data2G backend, remote host
-127.0.0.1, these ports, and **Ragtime's same callsign**. Set
-`PIXELQSO_RAGTIME_OPERATOR_ACTIVITY=1` for manual-send integration in current
-PixelQSO; older editors may require pressing **I'm here — allow manual send**
-in the Ragtime tab before sending. Automatic cardcasting never counts as
-operator activity.
-
-The plugin opens its **PixelQSO** native tab using Ragtime's documented
-`tab.open` API with `focus=false` when it starts, so the tab is accessible
-without selecting a station or changing Ragtime itself. The **PixelQSO →
-PixelQSO gallery in Ragtime** station context menu still focuses it.
-**Open PixelQSO editor** starts or raises the optional standalone editor.
-Enabling or restarting the plugin automatically launches the editor when it
-is installed and not already running; process creation tokens prevent
-launching a second editor over an active command/KISS connection. Set
-`PIXELQSO_RAGTIME_AUTOSTART=0` in Ragtime's environment to opt out.
-This v0.3.0 source is newer than the existing downloadable v0.2.0 release
-ZIPs; build an updated ZIP from source until a new release is published.
-
-## Native Ragtime tab (main)
-
-PixelQSO now provides a **native Ragtime tab** using Ragtime's plugin UI API. It lists received and outgoing cards, paints real **PQI2 artwork previews** as fragments arrive, distinguishes partial/checkerboard pixels from verified images, and shows each card's originating station, ID and completion status. The tab also displays the bridge connection, logical mode and transfer activity. Controls open the full external editor, invite a callsign to exchange artwork or request a Ragtime ragchew; Ragtime keeps its own normal confirmation and airtime limits.
-
-The tab uses PixelQSO's existing portable, standard-library PQI2 transfer/reassembly decoder (copied into `pixelqso_transfer.py`), and encodes the raster into a small PNG for Ragtime's native canvas. No Qt dependency is introduced into the plugin. The companion tab is **a viewer/status surface, not a second editor**: animations, the detailed gallery, composition and PixelQSO-specific metadata stay in PixelQSO's separate GUI. A Ragtime version predating tabs can still use the transport bridge and open the external editor.
+The tab uses the portable standard-library PQI2 decoder (in `pixelqso_transfer.py`) and emits PNG previews for Ragtime's canvas. It introduces no Qt dependency to the plugin. Full composition, animations, detailed artwork metadata and the advanced PixelQSO gallery remain in PixelQSO. Older Ragtime versions without chat-card or native-tab support retain the transport bridge and can open the external editor.
 
 ## Routing and behavior
 
@@ -124,7 +41,7 @@ The **Invite to exchange artwork** menu uses a human-readable Ragtime notice and
 
 * PixelQSO's KISS ACKMODE is sent only after Ragtime reports the App record **transmitted**, never merely queued or accepted. Broadcast transmission is **not** evidence of remote receipt; PixelQSO's whole-card CRC is still the received-artwork check.
 * The bridge keeps one frame outstanding and honors Ragtime's channel, airtime and away holds; BUSY status refreshes PixelQSO's local-ACK timer while waiting. On a terminal rejection, the KISS connection closes without inventing an ACK. Reconnect and retry if necessary.
-* An **explicit manual** PixelQSO Send action now notifies Ragtime of recent operator activity through a loopback `PIXELQSO OPERATOR ACTIVE` command. Automatic PixelQSO cardcasts do **not** call operator.active. Ragtime's 10-minute operator-away rule and no-autonomous-TX policy remain authoritative. The native gallery also offers an explicit **I'm here — allow manual send** button.
+* An **explicit manual** PixelQSO Send action now notifies Ragtime of recent operator activity through a loopback `PIXELQSO OPERATOR ACTIVE` command. Automatic PixelQSO cardcasts do **not** call operator.active. Ragtime's 10-minute operator-away rule and no-autonomous-TX policy remain authoritative. The native sender's **Send card...** action marks operator presence explicitly, as does the optional **More > Mark operator present** action.
 * Ragtime broadcast is best-effort. PixelQSO repeats and checked partial assembly still apply; seals/repair are deliberately **off** for large artwork streams due to overhead. The session stream is more reliable when available.
 * The adapter does not expose a radio, PTT, modem, audio devices, transmit power, or DSP. Card content and Ragtime App payloads are public on-air data, not encrypted or private.
 * The loopback command/KISS endpoint has no local-user authentication. Do not expose it to untrusted machines; it binds to 127.0.0.1 only.
@@ -143,27 +60,85 @@ Ports must differ and must be free before enabling the plugin.
 
 ## Test
 
-The repository's `tests/test_ragtime_plugin_delivery.py` checks both ZIP
-manifests, included modules, SDK license, reproducibility, and clean installed
-startup. Use the exact same controls and test scripts as Radio Arcade:
+Run from the Ragtime worktree:
 
-```sh
-python3 -m unittest discover -s tests -p 'test_ragtime_plugin_delivery.py' -v
-```
+    python3 -m unittest discover -s plugins/python/tests -v
 
-The transport integration and two-station off-air regression live in the
-Ragtime integration branch `integration/pixelqso-plugin-20261130`. That bench
-runs two real Ragtime and PixelQSO processes through `ragtime_fake_air`, and
-on 2026-11-30 **both A → B and B → A delivered CRC-verified whole cards**.
-It is a simulated link; it does **not** demonstrate real RF or PTT.
+The Python tests check KISS stream framing, the socket handshake, callsign enforcement, outgoing state gating, incoming bytes, rejections, and menu actions. Verification against PixelQSO's actual Data2GSession client has passed locally. **No live radio or dummy-load transmit has been performed**.
 
-The plugin source is maintained under **PixelQSO** `integrations/ragtime/`,
-the same ownership and release model as Radio Arcade's `integrations/ragtime/`.
-Ragtime's standalone integration worktree is the development/compatibility
-bench, not a second release source. The portable decoder at
-`integrations/ragtime/pixelqso_transfer.py` must match
-`pixelqso/transfer.py`; the ZIP builder enforces this.
+
+
+## Two-station / four-window mock bench
+
+On the development desktop the included harness starts **two real Ragtime
+windows and two real PixelQSO windows**, connected through Ragtime's existing
+**ragtime_fake_air** simulator. It does not start a real data2g-host, rigctld,
+a sound device, PTT or any RF output. It uses a **main-compatible**
+Ragtime binary and this plugin directory directly (via --plugin).
+
+Prepare a GUI environment once if PixelQSO is not installed already:
+
+    uv venv --python 3.13 /storage5/dev/.pixelqso-ragtime-mock-runtime/venv
+    uv pip install --python /storage5/dev/.pixelqso-ragtime-mock-runtime/venv/bin/python \
+       PySide6 numpy pillow scipy qrcode zxing-cpp
+
+Start the interactive desktop mock (automatically uses local X display :0
+with your session Xauthority when DISPLAY is absent):
+
+    python3 scripts/pixelqso-two-station-mock.py start
+
+Or run isolated in a virtual Xvfb display for CI/no visible windows:
+
+    python3 scripts/pixelqso-two-station-mock.py start --headless
+
+Inspect / stop:
+
+    python3 scripts/pixelqso-two-station-mock.py status
+    python3 scripts/pixelqso-two-station-mock.py stop
+
+The test launcher runs **unmodified upstream Ragtime and `ragtime_fake_air`**.
+For isolated test ports on Linux, it compiles a tiny, mock-only
+`LD_PRELOAD` bind shim from `scripts/pixelqso-fake-air-port-offset.c` and
+injects that shim into **only the fake-air process**. Neither Ragtime nor
+PixelQSO nor any live Data2G service loads the shim. No patches to
+Ragtime's GUI, core, SDK, or fake-air source are required.
+
+The two simulated identities are **N0PXA** and **N0PXB**. Ragtime A
+ordinarily uses fake KISS/command ports **8100/8300**, Ragtime B
+**8110/8310**, but the launcher **automatically chooses a free
+fake-air port range** if those ports are busy (e.g. a real Data2G GUI is
+running). Set `--air-offset 1200` to pin the two hosts to 9300/9500
+and 9310/9510. The PixelQSO plugin bridges independently use
+**18100/18300** and **18200/18400**; those ports remain exclusive.
+Ragtime configs, PixelQSO settings/cards and per-process logs are separate
+under /storage5/dev/.pixelqso-ragtime-mock-runtime. Repeated starts keep
+those files; stop only terminates processes launched by the harness.
+
+After the four windows connect, pick **ragtime_broadcast** as the Data2G
+mode in PixelQSO A, send a card, and look for the verified artwork in
+PixelQSO B. Repeat B → A. The mock-only Ragtime station config defaults
+to the fake host's `w48-16qam-r1/2` gear to prevent the simulated fast-air
+bursts from consuming Ragtime's normal **60-second / 10-minute estimated
+airtime budget** before a multiframe card completes. Real station settings
+and Ragtime's production airtime safeguards remain unchanged. For ragchew testing, first connect the simulated
+Ragtimes in a session, then select **ragtime_session** in the PixelQSO sender.
+These synthetic modes describe application capacity, not RF gear.
+
+The launcher now uses **the plugin's normal editor startup** instead of launching PixelQSO itself. On Restart, Ragtime leaves the editor running and its auto-reconnect logic reconnects to the restarted bridge. The harness tracks the PID of each plugin-managed editor for status and reliable cleanup. The companion control API remains disabled unless explicitly passed `--control-api` for automated, localhost-only fake-air tests.\n\nThe harness performs preflight port checks and **refuses to start** if
+another service occupies any mock host or plugin port; it will not replace
+an active radio process. Override the paths with RAGTIME_MOCK_BIN,
+RAGTIME_FAKE_AIR, PIXELQSO_MOCK_SOURCE, PIXELQSO_MOCK_PYTHON or
+PIXELQSO_RAGTIME_MOCK_DIR as needed. The visible windows are tiled into
+two station rows when a window manager and wmctrl are available.
+
+A **headless full two-station end-to-end test** drove PixelQSO's manual
+transmit through Ragtime App 2 and the fake-air channel **in both directions**.
+Station B verified the three-fragment N0PXA card and station A verified the
+N0PXB card; both receivers reported whole-raster CRC and content tag valid.
+The test-only companion HTTP API was enabled solely through `--control-api`
+on loopback ports 18765 and 18766, and is **off by default**; it must never
+be exposed to a public network. This tests fake-air, **not real RF**.
 
 ## Remaining gaps
 
-Ragtime's native tabs can display incoming artwork, verified raster progress and plugin controls, but **cannot embed PixelQSO's Qt editor** as a child widget. Full image creation, animations, PixelQSO-specific metadata, and the advanced gallery stay in the separate PixelQSO window; sidecar animation/feedback messages continue to pass through the bridge but are not rendered by the Ragtime tab. Accurate actual-RF airtime figures and PixelQSO's experimental audio modems are not available through the plugin API. End-to-end RF has not been tested.
+Ragtime's native tabs can preview and send saved static artwork, but **cannot embed PixelQSO's Qt editor** as a child widget. Full image creation, animations, PixelQSO-specific metadata, and the advanced gallery stay in the separate PixelQSO window; sidecar animation/feedback messages continue to pass through the bridge but are not rendered by the Ragtime tab. Accurate actual-RF airtime figures and PixelQSO's experimental audio modems are not available through the plugin API. End-to-end RF has not been tested.

@@ -14,6 +14,9 @@ speaks that wire, with the standard library only:
 
 from .plugin import (
     API_VERSION,
+    MAX_CARD_BUTTONS,
+    MAX_CARD_HEIGHT,
+    MAX_CARD_WIDTH,
     MAX_NOTE,
     MAX_NOTICE,
     Message,
@@ -28,10 +31,13 @@ from .tabs import Canvas, Key, Pointer, Theme, linear, radial
 from . import ui
 from .fake import FakeClock, FakeRagtime, Sent, advance, pair, pump, start_session
 
-__version__ = "1.2.0"
+__version__ = "1.6.0"
 
 __all__ = [
     "API_VERSION",
+    "MAX_CARD_BUTTONS",
+    "MAX_CARD_HEIGHT",
+    "MAX_CARD_WIDTH",
     "MAX_NOTE",
     "MAX_NOTICE",
     "Message",

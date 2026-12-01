@@ -115,6 +115,33 @@ def rows(id, items, value=None, follow=False, tip=None, enabled=True):
     return _common(d, tip, enabled)
 
 
+def column(label, align="left"):
+    """A table's column: its heading, and "right" for numbers."""
+    d = {"label": label}
+    if align == "right":
+        d["align"] = "right"
+    return d
+
+
+def cells(id, *words):
+    """One row of a `table`: its id, then a cell for each column (words or
+    numbers)."""
+    return {"id": id, "cells": list(words)}
+
+
+def table(id, columns, items, value=None, tip=None, enabled=True):
+    """Rows in columns under headings, at most 2000 rows and 12 columns.
+    `columns` are words or `column()`s, `items` are `cells()`. A click
+    sends the row's id with `what` "pick", a double click "open", a right
+    click "menu" (the plugin may answer with `popup()`), and the Delete key
+    "delete"."""
+    d = {"kind": "table", "id": id, "columns": [column(k) if isinstance(k, str) else k for k in columns],
+         "rows": list(items)}
+    if value is not None:
+        d["value"] = value
+    return _common(d, tip, enabled)
+
+
 def space():
     """A small gap."""
     return {"kind": "space"}

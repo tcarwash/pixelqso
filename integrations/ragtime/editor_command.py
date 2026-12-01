@@ -1,7 +1,8 @@
-"""Find the optional PixelQSO GUI without assuming Ragtime inherits a shell PATH.
+"""Resolve the bundled PixelQSO editor first; use external installations
+only for a lightweight/developer plugin or explicit user override.
 
-The Ragtime plugin ZIP deliberately contains no Qt editor or runtime. Discovery
-is finite and side-effect-free: never install packages or execute a shell.
+Discovery never installs packages or runs a shell. A full plugin stages its
+checksum-verified editor lazily when the operator selects Open editor.
 """
 from __future__ import annotations
 
@@ -12,6 +13,8 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+
+from bundled_editor import bundle_present, stage_editor, BundleError
 
 COMMAND_NAMES = ("pixel-qso", "pixelqso")
 CONFIG_ENV = "PIXELQSO_RAGTIME_EDITOR_CONFIG"
@@ -161,6 +164,13 @@ def resolve_command():
     if override:
         found = parse_command(override)
         return found, None if found else "Invalid PIXELQSO_RAGTIME_APP; choose an installed executable."
+    if bundle_present():
+        try:
+            return [stage_editor()], None
+        except (BundleError, OSError) as exc:
+            # Do NOT silently run some other PixelQSO executable when the
+            # plugin advertised a specific matched editor.
+            return None, "Bundled PixelQSO editor could not be verified: %s" % exc
     saved = saved_command().strip()
     if saved:
         found = parse_command(saved)

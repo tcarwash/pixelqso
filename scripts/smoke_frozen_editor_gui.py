@@ -109,7 +109,22 @@ def main():
                     try:
                         os.kill(editor_pid, 0)
                     except OSError:
-                        raise AssertionError("Frozen PixelQSO editor exited before Qt window")
+                        proc.kill()
+                        _, diagnostics = proc.communicate(timeout=5)
+                        raise AssertionError("Frozen editor exited before Qt window: " +
+                                             diagnostics[-5000:])
+                    # os.kill(pid, 0) also succeeds for Linux zombies.
+                    proc_stat = Path("/proc/%d/stat" % editor_pid)
+                    if proc_stat.exists():
+                        try:
+                            state = proc_stat.read_text().rsplit(")", 1)[1].strip().split()[0]
+                        except (OSError, IndexError):
+                            state = ""
+                        if state == "Z":
+                            proc.kill()
+                            _, diagnostics = proc.communicate(timeout=5)
+                            raise AssertionError("Frozen editor crashed before Qt window: " +
+                                                 diagnostics[-5000:])
                     tree = subprocess.run(["xwininfo", "-root", "-tree"],
                                           capture_output=True, text=True,
                                           env=env, timeout=4)
@@ -122,7 +137,7 @@ def main():
                     _, errors = proc.communicate(timeout=5)
                     raise AssertionError("Frozen PixelQSO window missing after %ds. "
                                          "Plugin diagnostics: %s" %
-                                         (args.timeout, errors[-1800:]))
+                                         (args.timeout, errors[-5000:]))
 
             proc.stdin.write(json.dumps({
                 "jsonrpc": "2.0", "method": "shutdown", "id": 12345,

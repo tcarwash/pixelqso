@@ -142,7 +142,9 @@ jobs:
       - name: Smoke test Ragtime Open editor in a real Xvfb window
         if: runner.os == 'Linux'
         shell: bash
-        run: xvfb-run -a python scripts/smoke_frozen_editor_gui.py --plugin-dir plugin-smoke/pixelqso --timeout 70
+        run: |
+          ldconfig -p | grep -E 'libxcb-cursor.so|libxkbcommon-x11.so' || true
+          QT_DEBUG_PLUGINS=1 xvfb-run -a python scripts/smoke_frozen_editor_gui.py             --plugin-dir plugin-smoke/pixelqso --timeout 50
 
       - uses: actions/upload-artifact@v4
         with:

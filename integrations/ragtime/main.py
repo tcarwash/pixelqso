@@ -19,7 +19,7 @@ from editor_command import (resolve_command, parse_command, saved_command,
                             save_command)  # noqa: E402
 
 APP = 2
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 
 
 def _pid_token(pid):

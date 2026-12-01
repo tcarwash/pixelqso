@@ -16,7 +16,7 @@ See [copy framing and receiver details](tools/COPY_COMBINING.md) and
 
 Install the **PixelQSO native Ragtime gallery** using the same installable
 plugin ZIP workflow as Radio Arcade. Download the Linux/macOS or Windows ZIP
-from [PixelQSO Ragtime Plugin v0.3.1](https://github.com/tcarwash/pixelqso/releases/tag/ragtime-plugin-v0.3.1),
+from [PixelQSO Ragtime Plugin v0.3.2](https://github.com/tcarwash/pixelqso/releases/tag/ragtime-plugin-v0.3.2),
 then choose **Ragtime → Settings → Plugins → Install plugin…**, select the ZIP,
 and enable or restart PixelQSO.
 

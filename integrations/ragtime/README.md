@@ -38,6 +38,13 @@ PixelQSO provides a **native Ragtime tab** through the published plugin UI API. 
 
 Choose **PixelQSO > Send a PixelQSO card** from a Ragtime station context menu to prefill the destination callsign. In an incoming image's **chat card**, choose **View in gallery** to inspect the card or **Reply with card** to open the thumbnail picker with the sender already selected as the recipient. Choose artwork visually, then press **Send to CALL...** for an explicit confirmation before transmitting. **Cancel reply** clears the recipient without sending. This stays entirely inside Ragtime. These actions use Ragtime's existing plugin APIs, including `chat.card` from upstream PR #231. The chat card updates in place as checked fragments arrive; only a whole-image checksum/content match is labeled **Verified image**.
 
+**View in gallery** keeps the received card visible until you select something
+else. It remembers the outgoing card separately, so late list-selection events
+and refreshes cannot snap the preview back to an outgoing starter card. When
+viewing received artwork, choose **Choose outgoing** or click a different outgoing
+thumbnail to return to preparing a send; the received card stays in Recent
+artwork. The action labels and styling remain Ragtime's native controls.
+
 The gallery lists received and outgoing cards, shows partially verified imagery as fragments arrive, and retains bridge connection and transfer status. A clickable, paged row of saved-card thumbnails sits below the large artwork preview. The native tab draws enlarged artwork as solid **integer-aligned pixel rectangles** directly from PixelQSO palette indices, never by bilinear bitmap enlargement; chat cards use the same pixel-based drawing approach. An operator may queue **up to eight cards** in the native tab without waiting for the receiving station to acknowledge anything. The sender still submits **one App fragment at a time** and waits for Ragtime's **local transmitted** state before dispatching the next, to preserve card ordering and honor airtime/channel holds. This is not a recipient ACK. If Ragtime rejects a fragment, the current card stops and unsent queued cards are canceled with a visible reason. Successful local transmission does **not** imply reception by the destination; Ragtime's channel, operator-presence and airtime controls still apply.
 
 The tab uses the portable standard-library PQI2 decoder (in `pixelqso_transfer.py`) and emits PNG previews for Ragtime's canvas. It introduces no Qt dependency to the plugin. Full composition, animations, detailed artwork metadata and the advanced PixelQSO gallery remain in PixelQSO. Older Ragtime versions without chat-card or native-tab support retain the transport bridge and can open the external editor.

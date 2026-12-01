@@ -100,6 +100,10 @@ class PixelQSOTab:
         self.chat_card_keys = {}  # stable chat ids -> most recent artwork
         self.saved = OrderedDict()
         self.selected_saved = None
+        # The outgoing card selection and the artwork being *viewed* are
+        # independent. Ragtime can re-send a list pick while updating its UI;
+        # that must not replace a card opened from an inline chat action.
+        self.preview_source = "saved"
         self.send_job = None
         self.send_queue = deque()
         self.reply_to = None
@@ -141,15 +145,25 @@ class PixelQSOTab:
 
     def _refresh_saved(self):
         self.saved = OrderedDict(saved_cards(self.plugin.call or "N0CALL"))
-        if self.selected_saved not in self.saved and self.selected is None:
+        if self.selected_saved not in self.saved:
             self.selected_saved = next(iter(self.saved), None)
+
+    def _preview_item(self):
+        if self.preview_source == "received":
+            return self.cards.get(self.selected)
+        return self.saved.get(self.selected_saved)
 
     def _toolbar(self):
         ready = self.plugin.transport.host_up
+        primary = (ui.button("outgoing", "Choose outgoing",
+                             tip="Return to the outgoing-card picker") if
+                   self.preview_source == "received" else
+                   ui.button("send", ("Send to %s..." % self.reply_to) if self.reply_to else "Send card...",
+                             enabled=bool(self.selected_saved and ready and
+                                          self._pending_cards() < MAX_PENDING_CARDS),
+                             tip="Confirm artwork and queue it; no receiver ACK is needed"))
         return [
-            ui.button("send", ("Send to %s..." % self.reply_to) if self.reply_to else "Send card...",
-                      enabled=bool(self.selected_saved and ready and self._pending_cards() < MAX_PENDING_CARDS),
-                      tip="Confirm artwork and queue it; no receiver ACK is needed"),
+            primary,
             ui.button("editor", "Open editor", tip="Create or change artwork in PixelQSO"),
             *([ui.button("cancel_reply", "Cancel reply")] if self.reply_to else []),
             ui.menu("more", "More", [
@@ -184,7 +198,7 @@ class PixelQSOTab:
             ui.label("RX %d  ·  TX %d frames" % (self.received_frames, self.sent_frames)),
             ui.label("Cards sending / queued: %d / %d" %
                      (int(self.send_job is not None), len(self.send_queue))),
-            ui.label(("Reply to " + self.reply_to) if self.reply_to else "Saved cards"),
+            ui.label(("Reply to " + self.reply_to) if self.reply_to else "Outgoing cards"),
             ui.rows("saved", saved_rows, value=self.selected_saved, follow=False),
             ui.label("Recent artwork"),
             ui.rows("cards", received_rows, value=self.selected, follow=False),
@@ -254,7 +268,7 @@ class PixelQSOTab:
         self.updated()
         if kind == "rx" and getattr(self.plugin, "has_cards", False):
             self._chat_artwork(key, item=self.cards[key], path=path)
-        if self.opened and self.selected == key and self.selected_saved is None:
+        if self.opened and self.preview_source == "received" and self.selected == key:
             self._upload_preview()
 
     def _chat_artwork(self, key, item, path):
@@ -309,13 +323,16 @@ class PixelQSOTab:
             self.prepare_send(self.cards[key]["sender"])
             return
         self.selected = key
-        self.selected_saved = None
+        self.preview_source = "received"
+        # Keep the saved outgoing choice so wxListBox does not need to clear
+        # or re-select it when the gallery is focused.
         self.show()
 
     def prepare_send(self, target=""):
         """Show the card picker even while earlier cards are queued for transmission."""
         self.reply_to = str(target or "").strip().upper() or None
         self.selected = None
+        self.preview_source = "saved"
         self.show()
         self.progress = ("Choose artwork to reply to %s; nothing sent yet" % self.reply_to
                          if self.reply_to else "Choose artwork, then press Send card")
@@ -341,15 +358,15 @@ class PixelQSOTab:
                         tab=TAB, on_answer=lambda values: self._begin_send(values, key))
 
     def _upload_preview(self):
-        item = self.saved.get(self.selected_saved) if self.selected_saved else self.cards.get(self.selected)
+        item = self._preview_item()
         if item is None or not self.opened:
             return
         self.image_ready = False
         data = png_preview(item.get("assembly"), item["report"])
-        current = (self.selected, self.selected_saved)
+        current = (self.preview_source, self.selected, self.selected_saved)
 
         def ready(_answer):
-            if self.opened and (self.selected, self.selected_saved) == current:
+            if self.opened and (self.preview_source, self.selected, self.selected_saved) == current:
                 self.image_ready = True
                 self.plugin.refresh(TAB, "main")
 
@@ -413,6 +430,7 @@ class PixelQSOTab:
                 elif key in self.saved:
                     self.selected_saved = key
                     self.selected = None
+                    self.preview_source = "saved"
                     self._upload_preview()
                     self.updated()
                 self.plugin.refresh(TAB, "main")
@@ -426,11 +444,8 @@ class PixelQSOTab:
         canvas.text_colour("@face_text")
         canvas.font(20, bold=True)
         canvas.text(22, 18, "PixelQSO  /  Artwork")
-        if self.selected_saved in self.saved:
-            item = self.saved[self.selected_saved]
-        elif self.selected in self.cards:
-            item = self.cards[self.selected]
-        else:
+        item = self._preview_item()
+        if item is None:
             canvas.font(15)
             canvas.text_colour("@grey")
             canvas.text(24, 70, "Choose a saved card or receive a PixelQSO image to see it here.")
@@ -470,7 +485,7 @@ class PixelQSOTab:
         canvas.font(12)
         canvas.text_colour("@grey")
         canvas.text(22, min(caption_limit + 27, y + draw_h + 44),
-                    "Ready to send — select Send card..." if self.selected_saved else
+                    "Ready to send — select Send card..." if self.preview_source == "saved" else
                     ("Verified raster" if r["exact"] else "Partial image — awaiting checked fragments"))
         self._draw_thumbnails(canvas, w, h)
 
@@ -487,7 +502,13 @@ class PixelQSOTab:
         elif control == "setup" and self.configure_editor:
             self.configure_editor()
         elif control == "send":
-            self.request_send()
+            if self.preview_source == "saved":
+                self.request_send()
+        elif control == "outgoing":
+            self.preview_source = "saved"
+            self.selected = None
+            self._upload_preview()
+            self.updated()
         elif control == "cancel_reply":
             self.reply_to = None
             self.progress = "Reply cancelled; no card sent"
@@ -506,14 +527,22 @@ class PixelQSOTab:
                 self._upload_preview()
         elif control == "saved":
             if value in self.saved:
+                # A listbox can report the *previously selected* row after
+                # tab.update. Ignore that duplicate while viewing received
+                # artwork; only a genuinely new outgoing choice (or explicit
+                # double-click) should switch the preview.
+                if (self.preview_source == "received" and
+                        value == self.selected_saved and what != "open"):
+                    return
                 self.selected_saved = value
                 self.selected = None
+                self.preview_source = "saved"
                 self._upload_preview()
                 self.updated()
         elif control == "cards":
             if value in self.cards:
-                self.selected_saved = None
                 self.selected = value
+                self.preview_source = "received"
                 self._upload_preview()
                 self.updated()
         elif control in ("invite", "call"):

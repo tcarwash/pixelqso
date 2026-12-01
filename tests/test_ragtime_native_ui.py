@@ -97,6 +97,93 @@ class NativePixelQSO(unittest.TestCase):
         self.assertTrue(any(op[0] == "text" and "Verified raster" in op[3]
                             for op in ops))
 
+    def test_view_in_gallery_survives_outgoing_list_refresh_and_late_pick(self):
+        """A previously selected outgoing row must not reclaim the received preview."""
+        self.open()
+        tab = self.plugin._handlers["paint"][0].__self__
+        outgoing = list(tab.saved)[1]
+        self.fake.control("pixelqso", "saved", outgoing, "pick")
+        self.fake.pump()
+        self.assertEqual(tab.selected_saved, outgoing)
+
+        for frame in self.card_frames():
+            self.fake.hear(frame, "N0PXB")
+        self.fake.pump()
+        incoming = next(key for key in tab.cards if key.startswith("rx:"))
+        cid = self.fake.cards[0]["id"]
+        self.fake.click_card(cid, "view")
+        self.fake.pump()
+        self.assertEqual(tab.selected, incoming)
+
+        # Simulate a delayed wxListBox selection notification for the row
+        # previously highlighted during tab.update. Before the fix, this
+        # replaced the incoming card with the outgoing card immediately.
+        self.fake.control("pixelqso", "saved", outgoing, "pick")
+        self.fake.pump()
+        ops = self.fake.paint("pixelqso")
+        self.assertTrue(any(op[0] == "text" and "N0PXB" in op[3] and "8x8" in op[3]
+                            for op in ops), "received preview must stay visible")
+        self.assertEqual(tab.selected, incoming)
+        self.assertEqual(tab.selected_saved, outgoing)
+        self.assertEqual(self.fake.errors, [])
+
+    def test_received_view_can_return_to_outgoing_without_sending(self):
+        self.open()
+        tab = self.plugin._handlers["paint"][0].__self__
+        outgoing = list(tab.saved)[1]
+        self.fake.control("pixelqso", "saved", outgoing, "pick")
+        self.fake.pump()
+        for fragment in self.card_frames():
+            self.fake.hear(fragment, "N0PXB")
+        self.fake.pump()
+        self.fake.click_card(self.fake.cards[0]["id"], "view")
+        self.fake.pump()
+        self.assertEqual(tab.preview_source, "received")
+        self.assertEqual(tab.selected_saved, outgoing)
+        self.assertIsNotNone(self.fake.find_control("pixelqso", "outgoing"))
+        self.assertIsNone(self.fake.find_control("pixelqso", "send"))
+
+        # Refreshes/new local TX events must not change what is being viewed.
+        tab.activity("link", "", b"")
+        self.fake.control("pixelqso", "refresh")
+        self.fake.pump()
+        self.assertEqual(tab.preview_source, "received")
+        self.assertEqual(tab.selected_saved, outgoing)
+        self.assertTrue(any(op[0] == "text" and "N0PXB" in op[3] and "8x8" in op[3]
+                            for op in self.fake.paint("pixelqso")))
+
+        self.fake.control("pixelqso", "outgoing")
+        self.fake.pump()
+        self.assertEqual(tab.preview_source, "saved")
+        self.assertEqual(tab.selected_saved, outgoing)
+        self.assertIsNotNone(self.fake.find_control("pixelqso", "send"))
+        self.assertFalse(self.fake.sent)
+        report = tab.saved[outgoing]["report"]
+        dimensions = "%dx%d" % (report["width"], report["height"])
+        self.assertTrue(any(op[0] == "text" and dimensions in op[3]
+                            for op in self.fake.paint("pixelqso")))
+        self.assertEqual(self.fake.errors, [])
+
+    def test_received_view_can_switch_to_a_different_outgoing_thumbnail(self):
+        self.open()
+        tab = self.plugin._handlers["paint"][0].__self__
+        original = tab.selected_saved
+        for fragment in self.card_frames():
+            self.fake.hear(fragment, "N0PXB")
+        self.fake.pump()
+        self.fake.click_card(self.fake.cards[0]["id"], "view")
+        self.fake.pump()
+        self.fake.paint("pixelqso", width=550, height=510)
+        candidate = next(row for row in tab.thumbnail_hits
+                         if row[0] in tab.saved and row[0] != original)
+        self.fake.pointer("pixelqso", "up", candidate[1] + 10, candidate[2] + 20)
+        self.fake.pump()
+        self.assertEqual(tab.preview_source, "saved")
+        self.assertEqual(tab.selected_saved, candidate[0])
+        self.assertIsNotNone(self.fake.find_control("pixelqso", "send"))
+        self.assertFalse(self.fake.sent)
+        self.assertEqual(self.fake.errors, [])
+
     def test_pixel_magnification_is_integer_aligned_and_never_interpolated(self):
         from native_tab import paint_pixel_art
         from ragtime_plugin.tabs import Canvas

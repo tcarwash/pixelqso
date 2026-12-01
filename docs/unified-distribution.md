@@ -69,9 +69,12 @@ the same executable. Linux additionally passed an isolated real Qt GUI test:
 opening the bundled editor created a Pixel QSO window, and the plugin could
 shut down without killing that editor. This is now an automated CI check.
 
-The macOS runner is canceled before assignment; .app packaging, signing and
-integration remain unverified. Never claim macOS one-install support based
-only on the Linux/Windows results.
+The macOS-15 ARM64 runner successfully builds the standalone app. A
+self-contained macOS plugin package now embeds the app using ditto's .app ZIP
+format to preserve bundle symlinks/resources and stages it into a managed,
+versioned user directory on first use. Native CI must still prove full
+plugin installation and headless launch; signing and notarization are
+separate release gates. Do not claim public macOS one-install support yet.
 
 Linux and Windows support single-file executables. macOS must preserve its signed `.app` bundle structure, executable mode and code-signing/quarantine semantics; treat it as a separately tested packaging target rather than flattening the application bundle.
 

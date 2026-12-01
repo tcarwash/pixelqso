@@ -20,6 +20,7 @@ import hashlib
 import json
 import platform as host_platform
 import re
+import stat
 import tomllib
 from pathlib import Path, PurePosixPath
 import subprocess
@@ -31,7 +32,8 @@ PLUGIN = ROOT / "integrations" / "ragtime"
 SKIP_DIRS = {"__pycache__", ".git", ".pytest_cache", "tests", "test"}
 SKIP_EXT = {".pyc", ".pyo", ".db", ".sqlite", ".sqlite3", ".log"}
 PYTHON_COMMANDS = {"unix": ["python3", "main.py"],
-                   "windows": ["py", "-3", "main.py"]}
+                   "windows": ["py", "-3", "main.py"],
+                   "macos": ["python3", "main.py"]}
 MAX_UNPACKED = 200 * 1024 * 1024  # Ragtime PluginsDialog::MAX_UNZIPPED
 ARCHITECTURES = {"x86_64", "arm64"}
 
@@ -82,7 +84,7 @@ def output_archive(ragtime: Path, output: Path | None, platform: str,
     manifest["run"] = PYTHON_COMMANDS[platform]
     version = str(manifest["version"])
     destination = output or ROOT / "dist" / (
-        "pixelqso-ragtime-" + version + ("-windows" if platform == "windows" else "") + ".zip")
+        "pixelqso-ragtime-" + version + ("-windows" if platform == "windows" else "-macos" if platform == "macos" else "") + ".zip")
     destination.parent.mkdir(parents=True, exist_ok=True)
     entries = {
         "pixelqso/plugin.json": (json.dumps(manifest, indent=2) + "\n").encode("utf-8"),
@@ -105,30 +107,71 @@ def output_archive(ragtime: Path, output: Path | None, platform: str,
         size = bundled_editor.stat().st_size
         if not 1 <= size < MAX_UNPACKED:
             raise ValueError("Bundled editor exceeds Ragtime's 200 MiB unpacked limit")
-        executable = "PixelQSO.exe" if platform == "windows" else "PixelQSO"
+        executable = ("PixelQSO.exe" if platform == "windows" else
+                      "PixelQSO.app/Contents/MacOS/PixelQSO" if platform == "macos"
+                      else "PixelQSO")
+        payload_name = ("PixelQSO.app.zip" if platform == "macos" else executable)
         if platform == "windows" and bundled_editor.suffix.lower() != ".exe":
             raise ValueError("Windows plugin needs a PixelQSO.exe build")
         if platform == "unix" and bundled_editor.suffix.lower() == ".exe":
-            raise ValueError("Unix plugin needs the Linux PixelQSO build")
+            raise ValueError("Linux plugin needs an ELF PixelQSO build")
+        if platform == "macos" and not bundled_editor.name.endswith(".zip"):
+            raise ValueError("macOS plugin needs a ditto-packed PixelQSO.app.zip")
         if platform == "unix" and sys.platform == "darwin":
-            raise ValueError("macOS .app packaging needs bundle-aware staging and signing")
+            raise ValueError("Use --platform macos for macOS .app bundles")
         if platform == "unix" and architecture != default_architecture():
-            # A locally produced Linux build must be built for the host CPU.
-            # Cross-compiling PyInstaller is not supported by this script.
             raise ValueError("Cross-architecture executable packaging is unsupported")
         with bundled_editor.open("rb") as source:
             signature = source.read(4)
-        if signature[:2] != (b"MZ" if platform == "windows" else b"\x7fE"):
-            raise ValueError("Bundled editor does not match the expected PE/ELF platform")
+        if platform == "macos":
+            if signature[:2] != b"PK":
+                raise ValueError("macOS editor payload must be an application ZIP")
+            with zipfile.ZipFile(bundled_editor) as nested:
+                members = nested.infolist()
+                if len(members) > 10000:
+                    raise ValueError("macOS app archive has too many members")
+                if sum(m.file_size for m in members) > 1024 * 1024 * 1024:
+                    raise ValueError("macOS app archive would expand beyond 1 GiB")
+                required = {"PixelQSO.app/Contents/MacOS/PixelQSO",
+                            "PixelQSO.app/Contents/Info.plist"}
+                names = set()
+                for member in members:
+                    name = member.filename
+                    parts = Path(name).parts
+                    if (not name.startswith(("PixelQSO.app/", "__MACOSX/PixelQSO.app/")) or
+                            name.startswith("/") or "\\" in name or
+                            ".." in parts):
+                        raise ValueError("macOS app archive has unsafe paths")
+                    # ditto --sequesterRsrc stores Apple resource forks under
+                    # __MACOSX; it is not an application executable path.
+                    if name.startswith("__MACOSX/"):
+                        continue
+                    if stat.S_ISLNK(member.external_attr >> 16):
+                        target = nested.read(member).decode("utf-8")
+                        if target.startswith("/") or "\\" in target:
+                            raise ValueError("macOS app archive has unsafe symlink")
+                        path = list(parts[:-1])
+                        for component in target.split("/"):
+                            if component == "..":
+                                if len(path) <= 1:
+                                    raise ValueError("macOS app symlink escapes bundle")
+                                path.pop()
+                            elif component not in ("", "."):
+                                path.append(component)
+                    names.add(name)
+                if not required <= names or nested.testzip() is not None:
+                    raise ValueError("macOS bundle is incomplete or damaged")
+        elif signature[:2] != (b"MZ" if platform == "windows" else b"\x7fE"):
+            raise ValueError("Bundled editor does not match expected PE/ELF platform")
         payload = bundled_editor.read_bytes()
         checksum = hashlib.sha256(payload).hexdigest()
         editor_metadata = {
             "format": 1,
             "version": version,
             "source_commit": manifest["commit"],
-            "platform": "windows" if platform == "windows" else "linux",
+            "platform": "windows" if platform == "windows" else "macos" if platform == "macos" else "linux",
             "architecture": architecture,
-            "file": "editor/" + executable,
+            "file": "editor/" + payload_name,
             "executable": executable,
             "size": size,
             "sha256": checksum,
@@ -139,6 +182,38 @@ def output_archive(ragtime: Path, output: Path | None, platform: str,
         # invoke a tiny /bin/sh script which hashes before chmod + exec.
         if platform == "windows":
             manifest["run"] = ["editor/PixelQSO.exe", "--ragtime-plugin"]
+        elif platform == "macos":
+            # Outer Ragtime ZIP cannot preserve .app symlinks, signing metadata,
+            # or executable flags. The inner ditto archive can, and is checked
+            # in full before staging outside Ragtime's replaceable plugin dir.
+            script = (
+                "#!/bin/sh\n"
+                "set -eu\n"
+                "cd \"${RAGTIME_PLUGIN_DIR:-.}\"\n"
+                "bundle=./editor/PixelQSO.app.zip\n"
+                "test -f \"$bundle\" || exit 1\n"
+                "actual=$(shasum -a 256 \"$bundle\" | cut -d ' ' -f1)\n"
+                "test \"$actual\" = '%s' || { echo 'PixelQSO app checksum mismatch' >&2; exit 1; }\n"
+                "home=\"${PIXELQSO_MANAGED_EDITOR_HOME:-$HOME/Library/Caches/PixelQSO/managed-editors}\"\n"
+                "stage=\"$home/v%s-%s\"\n"
+                "binary=\"$stage/PixelQSO.app/Contents/MacOS/PixelQSO\"\n"
+                "if [ ! -x \"$binary\" ]; then\n"
+                "  mkdir -p \"$home\"\n"
+                "  if mkdir \"$stage\" 2>/dev/null; then\n"
+                "    ditto -x -k \"$bundle\" \"$stage\"\n"
+                "  else\n"
+                "    attempts=0\n"
+                "    until [ -x \"$binary\" ] || [ \"$attempts\" -ge 100 ]; do\n"
+                "      sleep 0.25\n"
+                "      attempts=$((attempts + 1))\n"
+                "    done\n"
+                "  fi\n"
+                "fi\n"
+                "test -x \"$binary\" || { echo 'PixelQSO app staging failed' >&2; exit 1; }\n"
+                "exec \"$binary\" --ragtime-plugin\n"
+            ) % (checksum, version, checksum[:16])
+            entries["pixelqso/run-ragtime-plugin.sh"] = script.encode("utf-8")
+            manifest["run"] = ["sh", "run-ragtime-plugin.sh"]
         else:
             script = (
                 "#!/bin/sh\n"
@@ -154,7 +229,7 @@ def output_archive(ragtime: Path, output: Path | None, platform: str,
             ) % checksum
             entries["pixelqso/run-ragtime-plugin.sh"] = script.encode("utf-8")
             manifest["run"] = ["sh", "run-ragtime-plugin.sh"]
-        entries["pixelqso/editor/" + executable] = payload
+        entries["pixelqso/editor/" + payload_name] = payload
         entries["pixelqso/bundled-editor.json"] = (
             json.dumps(editor_metadata, sort_keys=True, indent=2) + "\n"
         ).encode("utf-8")
@@ -217,10 +292,10 @@ def main(argv=None) -> int:
     parser.add_argument("--ragtime", type=Path, default=ROOT.parent / "ragtime",
                         help="Ragtime checkout containing plugins/python/ragtime_plugin")
     parser.add_argument("--platform", choices=tuple(PYTHON_COMMANDS), default="unix",
-                        help="Target launcher, not host platform (unix or windows)")
+                        help="Target launcher/platform (unix, windows or macos)")
     parser.add_argument("--output", type=Path, help="Override output ZIP filename")
     parser.add_argument("--bundled-editor", type=Path,
-                        help="Optional PyInstaller binary to include (same source revision)")
+                        help="Optional PyInstaller executable or ditto-created macOS .app ZIP")
     parser.add_argument("--architecture", choices=sorted(ARCHITECTURES),
                         help="Editor CPU architecture, default host architecture")
     args = parser.parse_args(argv)

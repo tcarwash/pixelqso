@@ -250,6 +250,44 @@ class PluginBundleBuilder(unittest.TestCase):
                              app.read_bytes())
             self.assertNotIn("pixelqso/run-ragtime-plugin.sh", z.namelist())
 
+    def test_macos_app_archive_preserved_inside_plugin_zip(self):
+        app_zip = self.root / "PixelQSO.app.zip"
+        with zipfile.ZipFile(app_zip, "w") as app:
+            app.writestr("PixelQSO.app/Contents/Info.plist", "synthetic plist")
+            app.writestr("PixelQSO.app/Contents/MacOS/PixelQSO", b"synthetic Mach-O")
+            app.writestr("PixelQSO.app/Contents/Resources/icon.icns", b"icon")
+        with patch.object(builder, "git_revision", return_value="d" * 40):
+            zip_path = builder.output_archive(
+                self.root / "ragtime", self.root / "macos-full.zip", "macos",
+                bundled_editor=app_zip, architecture="arm64")
+        with zipfile.ZipFile(zip_path) as archive:
+            self.assertIsNone(archive.testzip())
+            metadata = json.loads(archive.read("pixelqso/bundled-editor.json"))
+            manifest = json.loads(archive.read("pixelqso/plugin.json"))
+            self.assertEqual(metadata["platform"], "macos")
+            self.assertEqual(metadata["architecture"], "arm64")
+            self.assertEqual(metadata["executable"],
+                             "PixelQSO.app/Contents/MacOS/PixelQSO")
+            self.assertEqual(archive.read("pixelqso/editor/PixelQSO.app.zip"),
+                             app_zip.read_bytes())
+            self.assertEqual(manifest["run"], ["sh", "run-ragtime-plugin.sh"])
+            launcher = archive.read("pixelqso/run-ragtime-plugin.sh").decode()
+            self.assertIn("ditto -x -k", launcher)
+            self.assertIn("--ragtime-plugin", launcher)
+            self.assertIn(metadata["sha256"], launcher)
+
+    def test_macos_archive_rejects_path_traversal(self):
+        app_zip = self.root / "PixelQSO.app.zip"
+        with zipfile.ZipFile(app_zip, "w") as app:
+            app.writestr("PixelQSO.app/Contents/Info.plist", "plist")
+            app.writestr("PixelQSO.app/Contents/MacOS/PixelQSO", "exe")
+            app.writestr("PixelQSO.app/../../outside", "bad")
+        with patch.object(builder, "git_revision", return_value="d" * 40):
+            with self.assertRaisesRegex(ValueError, "unsafe paths"):
+                builder.output_archive(
+                    self.root / "ragtime", self.root / "macos-bad.zip", "macos",
+                    bundled_editor=app_zip, architecture="arm64")
+
     def test_too_large_fails_fast_without_loading_binary(self):
         app = self.root / "PixelQSO"
         with app.open("wb") as f:

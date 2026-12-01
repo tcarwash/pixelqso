@@ -102,8 +102,14 @@ def main():
             print("EDITOR_BUNDLED_AND_RUNNING", editor_pid, staged[0])
             if os.environ.get("DISPLAY"):
                 title = "Pixel QSO"
-                deadline = time.monotonic() + 15
+                # Frozen onefile extraction can be much slower on the hosted
+                # Ubuntu runner than on our warm local development machine.
+                deadline = time.monotonic() + args.timeout
                 while time.monotonic() < deadline:
+                    try:
+                        os.kill(editor_pid, 0)
+                    except OSError:
+                        raise AssertionError("Frozen PixelQSO editor exited before Qt window")
                     tree = subprocess.run(["xwininfo", "-root", "-tree"],
                                           capture_output=True, text=True,
                                           env=env, timeout=4)
@@ -112,7 +118,11 @@ def main():
                         break
                     time.sleep(.5)
                 else:
-                    raise AssertionError("Frozen PixelQSO process did not open a Qt window")
+                    proc.kill()
+                    _, errors = proc.communicate(timeout=5)
+                    raise AssertionError("Frozen PixelQSO window missing after %ds. "
+                                         "Plugin diagnostics: %s" %
+                                         (args.timeout, errors[-1800:]))
 
             proc.stdin.write(json.dumps({
                 "jsonrpc": "2.0", "method": "shutdown", "id": 12345,

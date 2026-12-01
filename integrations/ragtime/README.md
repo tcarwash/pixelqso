@@ -62,9 +62,10 @@ a separate Python interpreter requirement for bundled plugin users.
 Source/lightweight plugins continue to require Python 3.8+.
 
 Linux has passed an actual frozen executable hello/shutdown test and an
-extracted-Ragtime-ZIP test without starting Qt. Native Windows and macOS
-CI/GUI installation tests are still required before claiming public
-zero-dependency support on those systems.
+extracted-Ragtime-ZIP test without starting Qt. Windows frozen-plugin CI has passed. macOS now builds a second,
+self-contained plugin ZIP using the exact standalone .app (preserving
+its metadata via ditto). Native macOS plugin installation and code
+signing/notarization are still release gates.
 
 ### Installing or locating the optional editor
 

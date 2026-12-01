@@ -12,7 +12,10 @@ import json
 import os
 import platform
 import re
+import shutil
+import subprocess
 import sys
+import time
 import tempfile
 from pathlib import Path
 
@@ -84,10 +87,15 @@ def read_manifest():
     length = doc.get("size")
     version = doc.get("version")
     if (not isinstance(name, str) or
-            name not in ("editor/PixelQSO", "editor/PixelQSO.exe") or
+            name not in ("editor/PixelQSO", "editor/PixelQSO.exe",
+                         "editor/PixelQSO.app.zip") or
             not isinstance(filename, str) or
-            filename not in ("PixelQSO", "PixelQSO.exe") or
-            name.split("/")[-1] != filename or
+            filename not in ("PixelQSO", "PixelQSO.exe",
+                             "PixelQSO.app/Contents/MacOS/PixelQSO") or
+            (doc["platform"] == "macos" and
+             (name, filename) != ("editor/PixelQSO.app.zip",
+                                  "PixelQSO.app/Contents/MacOS/PixelQSO")) or
+            (doc["platform"] != "macos" and name.split("/")[-1] != filename) or
             not isinstance(checksum, str) or
             re.fullmatch("[0-9a-f]{64}", checksum) is None or
             type(length) is not int or not 1 <= length <= MAX_EDITOR_BYTES or
@@ -107,6 +115,41 @@ def _hash_file(path):
     return sha.hexdigest()
 
 
+def _stage_macos(source, home, target_dir, executable, doc):
+    """Preserve signed .app resources and permissions via macOS ditto.
+
+    The native Ragtime process can have staged this same app already.
+    Never delete or replace an existing running application bundle.
+    """
+    if _hash_file(source) != doc["sha256"]:
+        raise BundleError("Bundled macOS editor checksum does not match release metadata")
+    if target_dir.is_symlink() or home.is_symlink():
+        raise BundleError("Managed editor directory must not contain symbolic links")
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if executable.is_file() and os.access(executable, os.X_OK):
+        return str(executable)
+    if target_dir.exists():
+        for _ in range(100):
+            if executable.is_file() and os.access(executable, os.X_OK):
+                return str(executable)
+            time.sleep(.25)
+        raise BundleError("Incomplete macOS editor staging; check managed app directory")
+    # One installer claims this version/hash directory. Other concurrent
+    # callers wait for the executable to appear instead of overwriting it.
+    try:
+        target_dir.mkdir(mode=0o700)
+    except FileExistsError:
+        return _stage_macos(source, home, target_dir, executable, doc)
+    try:
+        subprocess.run(["ditto", "-x", "-k", str(source), str(target_dir)],
+                       check=True, timeout=180, stdout=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise BundleError("Could not unpack the bundled macOS application") from exc
+    if not executable.is_file() or not os.access(executable, os.X_OK):
+        raise BundleError("macOS app bundle missing executable after staging")
+    return str(executable)
+
+
 def stage_editor():
     """Return absolute executable path after SHA-256 verification.
 
@@ -123,6 +166,8 @@ def stage_editor():
     edition = "v%s-%s" % (doc["version"], doc["sha256"][:16])
     target_dir = home / edition
     target = target_dir / doc["executable"]
+    if doc["platform"] == "macos":
+        return _stage_macos(source, home, target_dir, target, doc)
     if home.is_symlink() or target_dir.is_symlink() or target.is_symlink():
         raise BundleError("Managed editor directory must not contain symbolic links")
     target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)

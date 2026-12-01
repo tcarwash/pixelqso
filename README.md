@@ -14,22 +14,27 @@ See [copy framing and receiver details](tools/COPY_COMBINING.md) and
 
 ## Ragtime native plugin (App 2)
 
-Install the **PixelQSO native Ragtime gallery** using the same ready-to-install
-plugin ZIP workflow as Radio Arcade. Download Linux/macOS or Windows ZIPs from
-[PixelQSO Ragtime Plugin v0.2.0](https://github.com/tcarwash/pixelqso/releases/tag/ragtime-plugin-v0.2.0),
-then choose **Ragtime → Settings → Plugins → Install plugin…**. The
-latest **v0.3.0 source** is under `integrations/ragtime/`. It includes
-Ragtime's Python SDK and can be installed directly by selecting its `plugin.json`
-with a Ragtime build containing the small [installer fix (PR #227)](https://github.com/baitisj/ragtime/pull/227).
-Until then, install the ZIP or use the source installer. The plugin uses only
-Ragtime's existing API to open the native tab automatically and
-start the external PixelQSO editor on plugin restart. The older v0.2.0
-release ZIPs remain available until a v0.3.0 release is published. It includes
-the Python SDK and provides native artwork previews, received-card integrity,
-transfer status and station controls. The full PixelQSO editor remains an
-optional separate application for composing and sending artwork. For source
-install, packaging scripts and the verified two-station fake-air workflow, see
-[the Ragtime integration guide](integrations/ragtime/README.md).
+Install the **PixelQSO native Ragtime gallery** using the same installable
+plugin ZIP workflow as Radio Arcade. Download the Linux/macOS or Windows ZIP
+from [PixelQSO Ragtime Plugin v0.3.1](https://github.com/tcarwash/pixelqso/releases/tag/ragtime-plugin-v0.3.1),
+then choose **Ragtime → Settings → Plugins → Install plugin…**, select the ZIP,
+and enable or restart PixelQSO.
+
+The native tab handles card selection, pixel-perfect previews, inline received
+artwork, replies, and sending through Ragtime **without launching** the standalone
+PixelQSO application. Up to eight cards can be queued without a recipient ACK;
+Ragtime still controls local transmission, channel access and airtime limits.
+
+The separate full PixelQSO editor is optional and opens only when the operator
+selects **Open editor**. The plugin auto-detects standard installs and provides
+**PixelQSO → More → Configure editor…** for a custom executable path. If the
+editor is absent, the Ragtime plugin continues operating normally. The
+installer does not silently install the full Qt application.
+
+The plugin includes Ragtime's Python SDK and can also be installed from
+`integrations/ragtime/plugin.json` on a Ragtime build with the source-folder
+installer fix. See [the Ragtime integration guide](integrations/ragtime/README.md)
+for the separate editor, optional settings and fake-air verification workflow.
 
 ## Screenshots
 

@@ -63,10 +63,15 @@ the same GUI-subsystem .exe in headless mode and restores inherited JSON-RPC
 stdin/stdout/stderr pipes when needed. The lightweight 0.3.4 plugin still
 requires Python and remains a separate compatibility path.
 
-Linux has passed a source-level and actual frozen executable JSON-RPC
-hello/shutdown smoke test, including through the extracted plugin ZIP.
-Windows is pending native CI verification; macOS .app packaging is pending.
-Do not claim zero-dependency support on those platforms until verified.
+The Linux and Windows hosted build jobs have passed their frozen Ragtime
+JSON-RPC hello/shutdown checks and produced standalone and plugin ZIPs from
+the same executable. Linux additionally passed an isolated real Qt GUI test:
+opening the bundled editor created a Pixel QSO window, and the plugin could
+shut down without killing that editor. This is now an automated CI check.
+
+The macOS runner is canceled before assignment; .app packaging, signing and
+integration remain unverified. Never claim macOS one-install support based
+only on the Linux/Windows results.
 
 Linux and Windows support single-file executables. macOS must preserve its signed `.app` bundle structure, executable mode and code-signing/quarantine semantics; treat it as a separately tested packaging target rather than flattening the application bundle.
 

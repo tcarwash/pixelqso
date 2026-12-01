@@ -41,7 +41,8 @@ jobs:
           # repositories are healthy. This build only needs Ubuntu packages.
           sudo grep -rlZ 'packages.microsoft.com' /etc/apt/sources.list.d | sudo xargs -0 -r rm
           sudo apt-get update
-          sudo apt-get install -y libegl1 libpulse0 portaudio19-dev
+          sudo apt-get install -y libegl1 libpulse0 portaudio19-dev \
+            xvfb xauth x11-utils libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0
       - name: Install PortAudio on macOS
         if: runner.os == 'macOS'
         run: brew install portaudio
@@ -128,6 +129,11 @@ jobs:
               z.extractall("plugin-smoke")
           PYTEST
           python scripts/smoke_frozen_plugin.py             --plugin-dir plugin-smoke/pixelqso
+
+      - name: Smoke test Ragtime Open editor in a real Xvfb window
+        if: runner.os == 'Linux'
+        shell: bash
+        run: xvfb-run -a python scripts/smoke_frozen_editor_gui.py --plugin-dir plugin-smoke/pixelqso
 
       - uses: actions/upload-artifact@v4
         if: runner.os != 'macOS'

@@ -18,6 +18,7 @@ class CopyCombining(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.env = patch.dict(os.environ, {
             "PIXELQSO_RAGTIME_RX_CACHE": str(Path(self.tmp.name) / "receive.json"),
+            "PIXELQSO_DATA_DIR": str(Path(self.tmp.name) / "PixelQSO"),
             "PIXELQSO_RAGTIME_AUTOSTART": "0",
         })
         self.env.start()

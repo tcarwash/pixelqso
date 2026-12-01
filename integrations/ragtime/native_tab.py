@@ -14,6 +14,7 @@ from ragtime_plugin import ui
 from pixelqso_transfer import CardTransferReceiver, PALETTES
 from saved_cards import saved_cards, frames
 from receive_history import ReceiveHistory, frame_key
+from qso_archive import RagtimeQsoArchive
 
 TAB = "pixelqso"
 IMAGE = "pixelqso-preview"
@@ -101,6 +102,8 @@ class PixelQSOTab:
         self.outgoing_receiver = CardTransferReceiver()
         self.receive_history = None
         self.receive_history_error = False
+        self.qso_archive = None
+        self.qso_archive_error = False
         self.cards = OrderedDict()     # identity -> {report, assembly, direction, sender}
         self.selected = None
         self.chat_card_keys = {}  # stable chat ids -> most recent artwork
@@ -146,17 +149,37 @@ class PixelQSOTab:
         if self.receive_history is not None:
             return
         self.receive_history = ReceiveHistory(self.plugin.call or "N0CALL")
+        self.qso_archive = RagtimeQsoArchive(self.plugin.call or "N0CALL")
         restored = self.receive_history.replay(self.receiver)
         for sender, path, assembly, report in restored:
             key = self._card_key("rx", sender, report)
             self.cards[key] = {"direction": "rx", "sender": sender,
                                "assembly": assembly, "report": report, "path": path}
+            # A v0.3.3 receive cache may predate QSO-library integration.
+            # Backfill it without reposting a historical chat card.
+            self._archive_received(sender, report)
             self.cards.move_to_end(key)
         while len(self.cards) > 40:
             self.cards.popitem(last=False)
         if restored:
             self.plugin.log("PixelQSO restored %d cached image(s) for copy combining" %
                             len(restored))
+
+    def _archive_received(self, sender, report):
+        if self.qso_archive is None:
+            return False
+        try:
+            saved, path = self.qso_archive.record(sender, report)
+        except (OSError, ValueError, TypeError) as exc:
+            if not self.qso_archive_error:
+                self.plugin.log("PixelQSO QSO library could not save reception: %s" % exc)
+                self.qso_archive_error = True
+            return False
+        if saved:
+            self.plugin.log("PixelQSO saved %s's card #%s to QSO library (%s)" %
+                            (sender, report["card_id"],
+                             "verified" if report["exact"] else report["color_stage"]))
+        return saved
 
     def _tab_supported(self):
         return self.plugin.ready and self.plugin.has_tabs
@@ -304,13 +327,15 @@ class PixelQSOTab:
             "direction": kind, "sender": sender, "assembly": assembly, "report": report,
             "path": path,
         }
-        if kind == "rx" and self.receive_history is not None:
-            try:
-                self.receive_history.record(sender, path, data, report)
-            except OSError as exc:
-                if not self.receive_history_error:
-                    self.plugin.log("PixelQSO receive cache unavailable: %s" % exc)
-                    self.receive_history_error = True
+        if kind == "rx":
+            if self.receive_history is not None:
+                try:
+                    self.receive_history.record(sender, path, data, report)
+                except OSError as exc:
+                    if not self.receive_history_error:
+                        self.plugin.log("PixelQSO receive cache unavailable: %s" % exc)
+                        self.receive_history_error = True
+            self._archive_received(sender, report)
         self.cards.move_to_end(key)
         # Keep up to 40 recent cards in the UI. The decoder bounds its own
         # 24 assemblies separately to avoid excessive memory use.

@@ -45,6 +45,31 @@ viewing received artwork, choose **Choose outgoing** or click a different outgoi
 thumbnail to return to preparing a send; the received card stays in Recent
 artwork. The action labels and styling remain Ragtime's native controls.
 
+### PixelQSO Contacts / QSO library integration
+
+Every identifiable received Ragtime PixelQSO card is automatically preserved in
+the **same QSO library used by the standalone PixelQSO application**:
+`~/.local/share/PixelQSO/qso-log/` (or `PIXELQSO_DATA_DIR/qso-log/` if
+the data directory is explicitly overridden). PixelQSO's **Contacts** page
+shows these as **Recent cards**, grouped under **Stations heard**, and as
+received-only entries under **Activity sessions**. This does **not** claim a
+completed two-way QSO or automatically copy someone else's artwork into
+**My Cards**, which is your outgoing artwork library.
+
+PixelQSO's regular archive policy is retained: whole-raster verified images
+are saved, while identifiable unverified partials are saved once at least
+**25%** of pixels are received. As checked copies accumulate, the same QSO
+entry improves from provisional to verified; duplicate fragments never add
+duplicate entries, and different content IDs remain separate. QSO records are
+written atomically so the editor can safely read them even while Ragtime is
+receiving. Version 0.3.4 also imports cached incomplete receptions already
+saved by the v0.3.3 Ragtime plugin, without generating old chat cards again.
+
+The standalone editor is not required for any of this. When the editor is
+already open, navigate to **Contacts** to reread newly saved records, or
+press **Refresh** if you're already viewing Contacts. There is no radio
+transmission, extra ACK, or editor startup associated with archiving.
+
 ### Copy combining across retransmissions and plugin restarts
 
 Ragtime passes independently checked PixelQSO PQI2 App fragments into the

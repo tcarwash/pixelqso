@@ -722,6 +722,58 @@ def test_quick_draw_after_standalone_art_only_prepares_next_card(workspace):
 
 
 
+def test_ragtime_received_card_appears_in_contacts_without_editor_restart(workspace, tmp_path):
+    import sys
+    from types import SimpleNamespace
+    from PySide6.QtCore import Qt
+
+    plugin_dir = str(pixelqso.Path(__file__).resolve().parents[1] / "integrations" / "ragtime")
+    sys.path.insert(0, plugin_dir)
+    try:
+        from main import make_plugin
+        from pixelqso_transfer import fragment
+        from ragtime_plugin import FakeRagtime
+        w = workspace
+        w.tabs.setCurrentIndex(2)
+        before = w.log_gallery.count()
+        with patch.dict(os.environ, {
+            "PIXELQSO_DATA_DIR": str(tmp_path),
+            "PIXELQSO_RAGTIME_RX_CACHE": str(tmp_path / "ragtime-cache.json"),
+        }):
+            plugin, bridge = make_plugin(start_bridge=False)
+            fake = FakeRagtime(call="N0PXA", app=2, auto=False)
+            fake.attach(plugin)
+            fake.pump()
+            card = SimpleNamespace(callsign="AG7EW", grid="CN85",
+                                   card_id=41001, width=32, height=32,
+                                   palette=[None] * 8)
+            packed = bytes((i * 7 + 9) % 256 for i in range(384))
+            fake.hear(fragment(card, packed, 0, packed[:138]), "AG7EW")
+            fake.pump()
+            self_document = next((tmp_path / "qso-log").glob("ragtime-rx-*.json"))
+            assert self_document.exists()
+            assert w.log_gallery.count() == before  # no automatic mid-page list reset
+            w.refresh_contacts_button.click()
+            assert w.log_gallery.count() == before + 1
+            found = [w.log_gallery.item(i).data(Qt.ItemDataRole.UserRole + 1)
+                     for i in range(w.log_gallery.count())]
+            assert any(item["callsign"] == "AG7EW" and "Provisional" in item["status"]
+                       for item in found)
+            w.tabs.setCurrentIndex(0)
+            w.tabs.setCurrentIndex(2)
+            assert w.log_gallery.count() == before + 1
+            fake.hear(fragment(card, packed, 138, packed[138:]), "AG7EW")
+            fake.pump()
+            w.refresh_contacts_button.click()
+            items = [w.log_gallery.item(i).data(Qt.ItemDataRole.UserRole + 1)
+                     for i in range(w.log_gallery.count())]
+            assert any(item["callsign"] == "AG7EW" and "Verified" in item["status"]
+                       for item in items)
+            plugin.stop()
+    finally:
+        sys.path.remove(plugin_dir)
+
+
 def test_recent_cards_archive_is_individual_and_chronological(workspace, tmp_path):
     import json
     from PySide6.QtCore import Qt

@@ -2586,6 +2586,10 @@ class MainWindow(QMainWindow):
         self.about_action = about_action
         self.refresh_card_library()
         self.refresh_qso_log()
+        # Ragtime can save cards while the standalone editor is open.
+        # Reread the shared on-disk archive when Contacts is visited.
+        self.tabs.currentChanged.connect(
+            lambda index: self.refresh_qso_log() if index == 2 else None)
         self._update_data2g_host_controls()
         if self.backend_combo.currentData() == "data2g":
             # A fresh placeholder identity must not open a group and lock
@@ -2989,6 +2993,11 @@ class MainWindow(QMainWindow):
         layout.addLayout(controls)
         contact_actions = QHBoxLayout(); contact_actions.setSpacing(SPACING["sm"])
         contact_actions.addStretch(1)
+        self.refresh_contacts_button = QPushButton("Refresh")
+        self.refresh_contacts_button.setAccessibleName(
+            "Refresh saved contacts and received cards")
+        self.refresh_contacts_button.clicked.connect(self.refresh_qso_log)
+        contact_actions.addWidget(self.refresh_contacts_button)
         self.export_qso_button = QPushButton("Export selected QSO…")
         self.export_qso_button.setEnabled(False)
         self.export_qso_button.clicked.connect(self.export_selected_qso)

@@ -16,13 +16,16 @@ See [copy framing and receiver details](tools/COPY_COMBINING.md) and
 
 Install the **PixelQSO native Ragtime gallery** using the same installable
 plugin ZIP workflow as Radio Arcade. Download the Linux/macOS or Windows ZIP
-from [PixelQSO Ragtime Plugin v0.3.3](https://github.com/tcarwash/pixelqso/releases/tag/ragtime-plugin-v0.3.3),
+from [PixelQSO Ragtime Plugin v0.3.4](https://github.com/tcarwash/pixelqso/releases/tag/ragtime-plugin-v0.3.4),
 then choose **Ragtime → Settings → Plugins → Install plugin…**, select the ZIP,
 and enable or restart PixelQSO.
 
 The native tab handles card selection, pixel-perfect previews, inline received
 artwork, replies, and sending through Ragtime **without launching** the standalone
-PixelQSO application. Up to eight cards can be queued without a recipient ACK;
+PixelQSO application.
+Received Ragtime artwork is saved into PixelQSO's **Contacts/QSO library**,
+including provisional partials above 25% that are later upgraded to verified.
+ Up to eight cards can be queued without a recipient ACK;
 Ragtime still controls local transmission, channel access and airtime limits.
 
 The separate full PixelQSO editor is optional and opens only when the operator

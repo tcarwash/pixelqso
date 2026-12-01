@@ -25,6 +25,7 @@ class NativePixelQSO(unittest.TestCase):
         self._cache_dir = tempfile.TemporaryDirectory()
         self._cache_env = patch.dict(os.environ, {
             "PIXELQSO_RAGTIME_RX_CACHE": str(Path(self._cache_dir.name) / "receive.json"),
+            "PIXELQSO_DATA_DIR": str(Path(self._cache_dir.name) / "PixelQSO"),
         })
         self._cache_env.start()
         # No ports or modems: use the actual Ragtime SDK's in-memory host.

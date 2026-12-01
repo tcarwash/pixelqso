@@ -23,7 +23,7 @@ jobs:
           - os: windows-2022
             artifact: pixel-qso-windows-x86_64
             ragtime_artifact: pixelqso-ragtime-windows-x86_64
-          - os: macos-14
+          - os: macos-15
             artifact: pixel-qso-macos-arm64
             ragtime_artifact: none
     runs-on: ${{ matrix.os }}

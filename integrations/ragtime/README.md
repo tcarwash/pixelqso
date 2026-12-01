@@ -6,7 +6,20 @@ The bridge exposes an intentionally limited local Data2G command/KISS interface 
 
 ## Install
 
-Requires Ragtime **main** with plugin API 1 and native tabs (Python SDK 1.2+), and Python 3.8+ for the bridge. **The standalone PixelQSO editor is optional** (Python 3.11+ when installed from source) and **not included in the plugin ZIP**. The Ragtime card picker, send/reply and reception work without a separately installed editor. Install from Ragtime Settings > Plugins > Install plugin… (select the PixelQSO ZIP), or use the source installer from a Ragtime checkout:
+Requires Ragtime **main** with plugin API 1 and native tabs (Python SDK 1.2+).
+
+**Released plugin v0.3.4:** Lightweight Python 3.8+ Ragtime integration with
+an optional separately installed desktop editor.
+
+**Unified installer in development:** One platform-specific Ragtime ZIP
+contains both the native PixelQSO integration and the complete matching
+frozen desktop editor. Its plugin process uses the *same executable* in
+headless JSON-RPC mode, so no separate Python runtime or standalone
+PixelQSO installation is required. The full editor opens on demand.
+The unified installer has **not yet replaced the public v0.3.4 release**.
+
+Install the appropriate ZIP from Ragtime Settings > Plugins > Install plugin…
+or use the source installer from a Ragtime checkout:
 
     python3 plugins/python/install.py plugins/python/pixelqso
 
@@ -48,8 +61,10 @@ application version from `pyproject.toml` for the bundled plugin runtime and
 manifest. Build this with Python 3.11+.
 
 **Status:** This is a development/CI workflow, not yet a public integrated
-installer release. macOS still needs tested signed `.app`-bundle staging.
-Existing releases up to v0.3.4 remain lightweight plugin ZIPs.
+installer release. macOS bundle staging and frozen-plugin CI now pass on
+an Apple Silicon runner; public distribution still needs Developer ID
+signing/notarization and first-user GUI installation verification.
+Existing releases through v0.3.4 remain lightweight plugin ZIPs.
 
 **Integrated plugin startup:** The matching frozen PixelQSO executable also
 speaks Ragtime's JSON-RPC protocol when launched with
@@ -67,7 +82,7 @@ self-contained plugin ZIP using the exact standalone .app (preserving
 its metadata via ditto). Native macOS plugin installation and code
 signing/notarization are still release gates.
 
-### Installing or locating the optional editor
+### Installing or locating the editor with the older lightweight plugin
 
 For a new machine, install the full PixelQSO application separately with its platform prerequisites (see the root README). For example, with uv installed:
 

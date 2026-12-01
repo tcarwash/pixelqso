@@ -1,6 +1,14 @@
 # Unified standalone and Ragtime distribution
 
-**Status (2026-12-01):** Implementation in progress on `feature/bundled-ragtime-editor`. Linux/Windows single-executable bundling is implemented in the plugin builder; macOS application bundle packaging and cross-platform GUI installation verification remain outstanding. Do not publish an integrated release until all release gates pass.
+**Status (2026-12-01):** Implementation in progress on
+`feature/unified-install`. Linux x86-64, Windows x86-64, and macOS ARM64
+standalone applications and matching Ragtime plugin ZIPs are built from
+the same platform-specific executable. Native headless-plugin handshakes
+passed on all three GitHub-hosted runners. Linux additionally passes a
+real Xvfb editor-opening smoke test with the Qt/XCB dependencies bundled.
+macOS signing/notarization and full first-user Ragtime GUI installer
+click-through remain release gates. Do not publish an integrated release
+until those gates pass.
 
 ## Goal
 
@@ -69,12 +77,11 @@ the same executable. Linux additionally passed an isolated real Qt GUI test:
 opening the bundled editor created a Pixel QSO window, and the plugin could
 shut down without killing that editor. This is now an automated CI check.
 
-The macOS-15 ARM64 runner successfully builds the standalone app. A
-self-contained macOS plugin package now embeds the app using ditto's .app ZIP
-format to preserve bundle symlinks/resources and stages it into a managed,
-versioned user directory on first use. Native CI must still prove full
-plugin installation and headless launch; signing and notarization are
-separate release gates. Do not claim public macOS one-install support yet.
+The macOS-15 ARM64 runner successfully builds **both** the standalone app
+and self-contained plugin package using ditto's .app ZIP format to preserve
+bundle symlinks/resources. Its frozen plugin passed CI hello/shutdown via
+the extracted ZIP. The Apple Developer ID signing and notarization path
+remains a separate public-release gate, as does a signed clean-install test.
 
 Linux and Windows support single-file executables. macOS must preserve its signed `.app` bundle structure, executable mode and code-signing/quarantine semantics; treat it as a separately tested packaging target rather than flattening the application bundle.
 

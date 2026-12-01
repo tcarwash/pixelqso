@@ -4,7 +4,7 @@ Receives exactly the same PQI2 fragments the standalone PixelQSO GUI sees.
 PixelQSO's portable transfer decoder is vendored as pixelqso_transfer.py;
 only stdlib is needed, including for generating the PNG preview.
 """
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import hashlib
 import struct
 import zlib
@@ -16,6 +16,9 @@ from saved_cards import saved_cards, frames
 
 TAB = "pixelqso"
 IMAGE = "pixelqso-preview"
+# An operator can queue a few complete cards, without waiting for anyone to
+# acknowledge reception. Ragtime still determines when each frame can go on air.
+MAX_PENDING_CARDS = 8
 
 
 def png_preview(assembly, report):
@@ -98,6 +101,7 @@ class PixelQSOTab:
         self.saved = OrderedDict()
         self.selected_saved = None
         self.send_job = None
+        self.send_queue = deque()
         self.reply_to = None
         self.page_start = 0
         self.thumbnail_hits = []
@@ -144,8 +148,8 @@ class PixelQSOTab:
         ready = self.plugin.transport.host_up
         return [
             ui.button("send", ("Send to %s..." % self.reply_to) if self.reply_to else "Send card...",
-                      enabled=bool(self.selected_saved and ready and not self.send_job),
-                      tip="Confirm and send the selected artwork through Ragtime"),
+                      enabled=bool(self.selected_saved and ready and self._pending_cards() < MAX_PENDING_CARDS),
+                      tip="Confirm artwork and queue it; no receiver ACK is needed"),
             ui.button("editor", "Open editor", tip="Create or change artwork in PixelQSO"),
             *([ui.button("cancel_reply", "Cancel reply")] if self.reply_to else []),
             ui.menu("more", "More", [
@@ -178,6 +182,8 @@ class PixelQSOTab:
             ui.label("Radio: " + link),
             ui.label("Editor: " + ("connected" if attached else "not connected")),
             ui.label("RX %d  ·  TX %d frames" % (self.received_frames, self.sent_frames)),
+            ui.label("Cards sending / queued: %d / %d" %
+                     (int(self.send_job is not None), len(self.send_queue))),
             ui.label(("Reply to " + self.reply_to) if self.reply_to else "Saved cards"),
             ui.rows("saved", saved_rows, value=self.selected_saved, follow=False),
             ui.label("Recent artwork"),
@@ -307,10 +313,7 @@ class PixelQSOTab:
         self.show()
 
     def prepare_send(self, target=""):
-        """Show the card picker addressed to a station, without transmitting."""
-        if self.send_job is not None:
-            self.plugin.note("A PixelQSO card is already being sent.")
-            return
+        """Show the card picker even while earlier cards are queued for transmission."""
         self.reply_to = str(target or "").strip().upper() or None
         self.selected = None
         self.show()
@@ -319,9 +322,10 @@ class PixelQSOTab:
         self.updated()
 
     def request_send(self):
-        """Confirm the selected artwork and target before any RF queue action."""
-        if self.send_job is not None:
-            self.plugin.note("A PixelQSO card is already being sent.")
+        """Confirm the selected artwork; no receiver ACK is required."""
+        if self._pending_cards() >= MAX_PENDING_CARDS:
+            self.plugin.tell("The PixelQSO card queue is full; try again after a card transmits.",
+                             tab=TAB)
             return
         key = self.selected_saved
         if key not in self.saved:
@@ -522,8 +526,15 @@ class PixelQSOTab:
                             tab=TAB,
                             on_answer=lambda values: self._contact(control, values))
 
+    def _pending_cards(self):
+        return int(self.send_job is not None) + len(self.send_queue)
+
     def _begin_send(self, values, chosen_key=None):
-        if not values or self.send_job is not None:
+        if not values:
+            return
+        if self._pending_cards() >= MAX_PENDING_CARDS:
+            self.plugin.tell("The PixelQSO card queue is full; nothing was added.",
+                             tab=TAB)
             return
         from bridge import CALL
         target = str(values.get("call", "")).strip().upper()
@@ -534,9 +545,6 @@ class PixelQSOTab:
         if chosen_key not in self.saved or not self.plugin.transport.host_up:
             self.plugin.tell("No card selected or Ragtime is offline.", tab=TAB)
             return
-        if self.bridge._pending is not None:
-            self.plugin.tell("The PixelQSO editor is already sending a card.", tab=TAB)
-            return
         path = ("session" if self.plugin.transport.session_up and
                 self.plugin.partner_has_app is True and
                 (not target or target == self.plugin.partner) else "broadcast")
@@ -546,11 +554,32 @@ class PixelQSOTab:
         except ValueError as exc:
             self.plugin.tell("Cannot send this card: " + str(exc), tab=TAB)
             return
-        self.plugin.operator_active()  # This button + dialog are explicit operator actions.
-        self.send_job = {"frames": payloads, "index": 0, "path": path,
-                         "to": target or None, "card": chosen_key}
+        self.plugin.operator_active()  # Explicit user action only, not later queue progress.
+        job = {"frames": payloads, "index": 0, "path": path,
+               "to": target or None, "card": chosen_key}
         self.reply_to = None
-        self._send_next()
+        self.send_queue.append(job)
+        if self.send_job is None:
+            self._start_next_card()
+        else:
+            self.progress = "Card queued (%d waiting); no receiver ACK needed" % len(self.send_queue)
+            self.updated()
+
+    def _start_next_card(self):
+        if self.send_job is None and self.send_queue:
+            self.send_job = self.send_queue.popleft()
+            self._send_next()
+        else:
+            self.updated()
+
+    def _stop_card_queue(self, problem):
+        canceled = len(self.send_queue)
+        self.send_queue.clear()
+        self.send_job = None
+        self.progress = problem
+        if canceled:
+            self.progress += " — %d queued card(s) canceled" % canceled
+        self.updated()
 
     def _send_next(self):
         job = self.send_job
@@ -560,7 +589,7 @@ class PixelQSOTab:
         if i == len(job["frames"]):
             self.send_job = None
             self.progress = "All card fragments transmitted locally; remote reception not confirmed"
-            self.updated()
+            self._start_next_card()
             return
         payload = job["frames"][i]
         self.progress = "Sending card fragment %d of %d" % (i + 1, len(job["frames"]))
@@ -572,9 +601,7 @@ class PixelQSOTab:
                              start=(i == 0),
                              on_state=lambda out: self._send_state(job, i, out))
         except Exception as exc:
-            self.send_job = None
-            self.progress = "Card send failed: %s" % exc
-            self.updated()
+            self._stop_card_queue("Card send failed: %s" % exc)
 
     def _send_state(self, job, index, out):
         if self.send_job is not job or job["index"] != index:
@@ -583,9 +610,10 @@ class PixelQSOTab:
             job["index"] += 1
             self._send_next()
         elif out.state == "rejected":
-            self.send_job = None
-            self.progress = "Card not transmitted: " + (out.reason or "Ragtime rejected it")
-            self.updated()
+            # Do not cascade rejected airtime/away requests into more cards.
+            # Preserve control of the radio in Ragtime; pending jobs are not sent.
+            self._stop_card_queue("Card not transmitted: " +
+                                  (out.reason or "Ragtime rejected it"))
         elif out.state in ("queued", "accepted"):
             self.progress = "Card fragment %d/%d: %s" % (index + 1, len(job["frames"]), out.held or "queued")
             self.updated()

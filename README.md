@@ -39,6 +39,17 @@ The plugin includes Ragtime's Python SDK and can also be installed from
 installer fix. See [the Ragtime integration guide](integrations/ragtime/README.md)
 for the separate editor, optional settings and fake-air verification workflow.
 
+### Self-contained Ragtime editor packaging (in development)
+
+The next integrated release is being developed from the same PyInstaller
+build as the standalone application. The Ragtime ZIP will contain the full
+editor and launch it only when **Open editor** is selected; it will verify
+the embedded executable and stage it in a versioned user directory outside
+the replaceable plugin installation. **Existing v0.3.4 downloads remain
+lightweight** and do not yet contain the editor. See
+[unified distribution design](docs/unified-distribution.md) and the
+[Ragtime integration guide](integrations/ragtime/README.md).
+
 ## Screenshots
 
 | Operate · disconnected setup | Card editor · 73 Sunset starter |

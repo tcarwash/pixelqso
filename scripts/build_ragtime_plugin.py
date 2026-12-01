@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
 """Build reproducible ZIPs for Ragtime Settings > Plugins > Install plugin.
 
-The archive contains one pixelqso/ folder with an App 2 manifest, native
-Ragtime tab, PixelQSO Data2G bridge and complete Ragtime Python SDK.
-No executable path, virtualenv or local application state is distributed.
+The lightweight archive contains the native Ragtime tab, Data2G bridge and
+complete Ragtime Python SDK. With --bundled-editor, it also includes a
+PyInstaller desktop executable from the *same build* as the standalone app.
+Staging happens on the first Open editor action, never during installation.
 
     python3 scripts/build_ragtime_plugin.py --ragtime ../ragtime
-    python3 scripts/build_ragtime_plugin.py --ragtime ../ragtime --platform windows
+    python3 scripts/build_ragtime_plugin.py --ragtime ../ragtime \
+        --platform unix --architecture x86_64 --bundled-editor dist/PixelQSO
 
-Ragtime's Python SDK is redistributed under the upstream MIT license.
-PixelQSO's editor is a separate optional application; its runtime is not
-embedded in this lightweight plugin distribution.
+Ragtime's Python SDK is redistributed under the upstream MIT license. The
+200 MiB uncompressed plugin cap is enforced before any ZIP is published.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import platform as host_platform
+import re
+import tomllib
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
@@ -27,6 +32,13 @@ SKIP_DIRS = {"__pycache__", ".git", ".pytest_cache", "tests", "test"}
 SKIP_EXT = {".pyc", ".pyo", ".db", ".sqlite", ".sqlite3", ".log"}
 PYTHON_COMMANDS = {"unix": ["python3", "main.py"],
                    "windows": ["py", "-3", "main.py"]}
+MAX_UNPACKED = 200 * 1024 * 1024  # Ragtime PluginsDialog::MAX_UNZIPPED
+ARCHITECTURES = {"x86_64", "arm64"}
+
+
+def default_architecture():
+    machine = host_platform.machine().lower()
+    return "arm64" if machine in ("aarch64", "arm64") else "x86_64"
 
 
 def git_revision(path: Path) -> str:
@@ -49,7 +61,9 @@ def module_files(root: Path):
         yield rel, path
 
 
-def output_archive(ragtime: Path, output: Path | None, platform: str) -> Path:
+def output_archive(ragtime: Path, output: Path | None, platform: str,
+                   *, bundled_editor: Path | None = None,
+                   architecture: str | None = None) -> Path:
     if platform not in PYTHON_COMMANDS:
         raise ValueError("Unknown target platform: " + platform)
     sdk = ragtime / "plugins" / "python" / "ragtime_plugin"
@@ -74,6 +88,55 @@ def output_archive(ragtime: Path, output: Path | None, platform: str) -> Path:
         "pixelqso/plugin.json": (json.dumps(manifest, indent=2) + "\n").encode("utf-8"),
         "pixelqso/LICENSE-RAGTIME-SDK": (ragtime / "LICENSE").read_bytes(),
     }
+    if bundled_editor is not None:
+        # One authoritative application version for both deliverables.
+        # The legacy lightweight plugin keeps its existing independent
+        # version, but a self-contained package is an application release.
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        app_version = str(project["project"]["version"])
+        if re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,63}", app_version) is None:
+            raise ValueError("Invalid standalone PixelQSO application version")
+        manifest["version"] = version = app_version
+        architecture = architecture or default_architecture()
+        if architecture not in ARCHITECTURES:
+            raise ValueError("Unsupported editor CPU architecture: " + architecture)
+        if bundled_editor.is_symlink() or not bundled_editor.is_file():
+            raise ValueError("Editor must be an ordinary bundled executable file")
+        size = bundled_editor.stat().st_size
+        if not 1 <= size < MAX_UNPACKED:
+            raise ValueError("Bundled editor exceeds Ragtime's 200 MiB unpacked limit")
+        executable = "PixelQSO.exe" if platform == "windows" else "PixelQSO"
+        if platform == "windows" and bundled_editor.suffix.lower() != ".exe":
+            raise ValueError("Windows plugin needs a PixelQSO.exe build")
+        if platform == "unix" and bundled_editor.suffix.lower() == ".exe":
+            raise ValueError("Unix plugin needs the Linux PixelQSO build")
+        if platform == "unix" and sys.platform == "darwin":
+            raise ValueError("macOS .app packaging needs bundle-aware staging and signing")
+        if platform == "unix" and architecture != default_architecture():
+            # A locally produced Linux build must be built for the host CPU.
+            # Cross-compiling PyInstaller is not supported by this script.
+            raise ValueError("Cross-architecture executable packaging is unsupported")
+        with bundled_editor.open("rb") as source:
+            signature = source.read(4)
+        if signature[:2] != (b"MZ" if platform == "windows" else b"\x7fE"):
+            raise ValueError("Bundled editor does not match the expected PE/ELF platform")
+        payload = bundled_editor.read_bytes()
+        checksum = hashlib.sha256(payload).hexdigest()
+        editor_metadata = {
+            "format": 1,
+            "version": version,
+            "source_commit": manifest["commit"],
+            "platform": "windows" if platform == "windows" else "linux",
+            "architecture": architecture,
+            "file": "editor/" + executable,
+            "executable": executable,
+            "size": size,
+            "sha256": checksum,
+        }
+        entries["pixelqso/editor/" + executable] = payload
+        entries["pixelqso/bundled-editor.json"] = (
+            json.dumps(editor_metadata, sort_keys=True, indent=2) + "\n"
+        ).encode("utf-8")
     for folder, prefix in ((PLUGIN, "pixelqso"), (sdk, "pixelqso/ragtime_plugin")):
         for relative, path in module_files(folder):
             # The source plugin bundles Ragtime's SDK for a direct
@@ -89,6 +152,22 @@ def output_archive(ragtime: Path, output: Path | None, platform: str) -> Path:
                     continue  # Release metadata (commit and platform) replaces source manifest
                 raise ValueError("Duplicate plugin ZIP member: " + key)
             entries[key] = path.read_bytes()
+    if bundled_editor is not None:
+        # The JSON manifest and plugin hello must report the same version as
+        # the standalone editor produced by this platform build.
+        main_source = entries["pixelqso/main.py"].decode("utf-8")
+        main_source, replacements = re.subn(
+            r'(?m)^VERSION = "[^"]+"$', 'VERSION = "%s"' % version,
+            main_source)
+        if replacements != 1:
+            raise ValueError("Could not update plugin runtime version for bundled editor")
+        entries["pixelqso/main.py"] = main_source.encode("utf-8")
+        entries["pixelqso/plugin.json"] = (
+            json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+    unpacked = sum(len(data) for data in entries.values())
+    if unpacked > MAX_UNPACKED:
+        raise ValueError("Plugin unpacks to %d bytes, exceeding Ragtime's 200 MiB limit" %
+                         unpacked)
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for name in sorted(entries):
             member = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
@@ -98,6 +177,8 @@ def output_archive(ragtime: Path, output: Path | None, platform: str) -> Path:
     with zipfile.ZipFile(destination) as zf:
         if zf.testzip() is not None:
             raise ValueError("Plugin ZIP failed CRC integrity check")
+        if sum(item.file_size for item in zf.infolist()) != unpacked:
+            raise ValueError("Unexpected unpacked size in ZIP")
         names = set(zf.namelist())
         essential = ("pixelqso/plugin.json", "pixelqso/main.py",
                      "pixelqso/bridge.py", "pixelqso/native_tab.py",
@@ -123,9 +204,15 @@ def main(argv=None) -> int:
     parser.add_argument("--platform", choices=tuple(PYTHON_COMMANDS), default="unix",
                         help="Target launcher, not host platform (unix or windows)")
     parser.add_argument("--output", type=Path, help="Override output ZIP filename")
+    parser.add_argument("--bundled-editor", type=Path,
+                        help="Optional PyInstaller binary to include (same source revision)")
+    parser.add_argument("--architecture", choices=sorted(ARCHITECTURES),
+                        help="Editor CPU architecture, default host architecture")
     args = parser.parse_args(argv)
     try:
-        output_archive(args.ragtime.resolve(), args.output, args.platform)
+        output_archive(args.ragtime.resolve(), args.output, args.platform,
+                       bundled_editor=args.bundled_editor,
+                       architecture=args.architecture)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, "Cannot package PixelQSO Ragtime plugin: %s\n" % exc)
     return 0

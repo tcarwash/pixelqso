@@ -1,0 +1,82 @@
+# Unified standalone and Ragtime distribution
+
+**Status (2026-12-01):** Implementation in progress on `feature/bundled-ragtime-editor`. Linux/Windows single-executable bundling is implemented in the plugin builder; macOS application bundle packaging and cross-platform GUI installation verification remain outstanding. Do not publish an integrated release until all release gates pass.
+
+## Goal
+
+Maintain one application source and one desktop build **per OS/architecture**, publishing that same executable in two products:
+
+- **Standalone PixelQSO:** Independent of Ragtime, keeps its full native modem and editing workflow.
+- **PixelQSO Ragtime plugin:** One Ragtime plugin ZIP contains the native integration, Python SDK, and matching bundled desktop editor. No additional application install, virtualenv, pipx, uv, or PATH setup.
+
+Radio Arcade can reuse this exact architecture: its full desktop game/application remains standalone, and its Ragtime plugin becomes a second distribution of the same built application.
+
+## User workflow
+
+A Ragtime user installs a platform-specific ZIP in Ragtime's plugin manager. The native tab handles cards without launching the editor. **Open editor** stages the bundled executable into the per-user managed editor area, restores executable permissions, verifies SHA-256, and launches it with Ragtime's local bridge environment. Upgrading the plugin does not delete artwork, Contacts or existing running editor processes.
+
+A standalone user installs PixelQSO normally, without Ragtime.
+
+The plugin prefers its bundled editor, even if a separate copy is installed. `PIXELQSO_RAGTIME_APP` remains an explicit developer override. Lightweight/developer plugin builds may still discover an external installation; public integrated releases must not require one.
+
+## Files and versioning
+
+- `scripts/build_ragtime_plugin.py --bundled-editor <PyInstaller output> --platform unix|windows --architecture x86_64|arm64`
+- `pixelqso/bundled-editor.json`: bundle format, app/plugin version, source revision, OS, architecture, SHA-256, size and relative payload path.
+- `pixelqso/editor/PixelQSO[.exe]`: the standalone executable built by the same platform job.
+- `pixelqso/bundled_editor.py`: runtime validation and on-demand staging outside the replaceable plugin directory.
+
+A version+checksum directory avoids overwriting running executables (particularly on Windows). Staging happens only on explicit **Open editor**, never on plugin enable/start.
+
+Editor data and application binaries remain separate. Standalone and Ragtime launches use the same existing user-data directory, not two independent copies of user artwork.
+
+## Constraints and safety
+
+Ragtime's `PluginsDialog::MAX_UNZIPPED` is **200 MiB**. The builder checks the **sum of uncompressed ZIP entry sizes**, not just the download size. Oversized bundles must fail at build time.
+
+The bundled executable is hashed when packaged and verified before it is made executable. Staging is atomic, within a versioned per-user location, and does not execute a shell. A corrupt or incompatible bundle is reported clearly; it must not silently fall back to another installed version. A lightweight plugin can still use the legacy executable discovery flow.
+
+The Ragtime plugin starts and provides its native features without any editor process, and its editor continues running during plugin restart. User data must never be removed during plugin uninstall/update.
+
+## Build pipeline
+
+For each platform and architecture:
+
+1. Checkout an exact application revision.
+2. Run tests.
+3. Build **one** PyInstaller executable.
+4. Smoke-test the standalone executable and publish it as a standalone asset.
+5. Package that **same binary** into the Ragtime plugin ZIP with checksum metadata.
+6. Verify plugin extraction size, manifest, digest, Python support and actual native launcher.
+7. Publish both artifacts from the same commit, with version and SHA-256 in diagnostics.
+
+The standalone PyInstaller **application version** is read from pyproject.toml
+when constructing an integrated plugin. The bundled plugin's runtime
+greeting and manifest use that version, not an older independent
+lightweight-plugin version.
+
+**Outstanding prerequisite:** The native Ragtime SDK plugin still requires
+Python 3.8+ and a discoverable interpreter (py -3 on Windows). Bundling
+the frozen editor does not bundle the plugin's Python runtime. Resolve
+this before advertising completely dependency-free plugin installation.
+
+Linux and Windows support single-file executables. macOS must preserve its signed `.app` bundle structure, executable mode and code-signing/quarantine semantics; treat it as a separately tested packaging target rather than flattening the application bundle.
+
+## Release gates
+
+- Clean standalone install without Ragtime.
+- Clean Ragtime ZIP install without standalone PixelQSO or editor Python dependencies.
+- Native tab starts with no editor process.
+- First **Open editor** stages the bundled executable and connects to Ragtime's bridge.
+- Executable SHA-256 verified; checksum mismatch and wrong OS/CPU rejected.
+- Plugin upgrade while previous editor runs; old binary untouched.
+- Saved artwork and Contacts survive both upgrade paths.
+- Missing/busy bridge ports do not make the entire native gallery unavailable.
+- Linux, Windows and macOS builds independently verified; signed/notarized macOS app where required.
+- Actual radio test and long-run simulator for public-beta readiness.
+
+Do not replace the existing standalone release or claim public integrated install support until the platform-specific smoke tests pass.
+
+## Migration
+
+Existing users with independently installed PixelQSO continue to use it normally. The Ragtime plugin should prefer the matching bundled editor when available, not any older executable on `PATH`. Their artwork and Contacts are shared through the existing per-user PixelQSO data folder. Keep manual command override as a developer escape hatch.

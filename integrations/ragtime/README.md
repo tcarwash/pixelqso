@@ -14,6 +14,49 @@ Enable PixelQSO under Ragtime Settings > Plugins. The adapter listens only on lo
 
 The plugin opens its native **PixelQSO** tab in Ragtime without stealing focus. The separate PixelQSO editor launches **only when the operator chooses Open editor** (or explicitly enables legacy autostart). When launched, it connects to the bridge on 127.0.0.1, command 18300 / KISS 18100, using Ragtime's callsign. The plugin does not assume the literal command `pixel-qso` is on PATH: it discovers `pixel-qso` and `pixelqso` executables on PATH, in user-local directories, uv/pipx tool installs, and source virtual environments near the plugin.
 
+### Self-contained plugin builds (implementation in progress)
+
+The new **full Ragtime plugin** uses the exact standalone PyInstaller
+executable from the same platform build and stores it under
+`pixelqso/editor/PixelQSO[.exe]`, with SHA-256 metadata in
+`pixelqso/bundled-editor.json`. The lightweight plugin remains supported for
+developers and for existing released plugin ZIPs; it can still locate an
+externally installed PixelQSO.
+
+A self-contained plugin starts its native Ragtime tab without launching the
+editor. **Open editor** verifies its checksum, stages it outside Ragtime's
+replaceable plugin directory at a version-and-hash-qualified path, restores
+execute permission on Linux, then launches it with Ragtime's existing bridge
+environment. A newer package will not overwrite a running older editor.
+`PIXELQSO_RAGTIME_APP` remains an explicit developer override; old saved
+external-editor paths do not override a valid bundle.
+
+The build tool can produce a Linux x86-64 bundle from a matching PyInstaller
+executable:
+
+```sh
+python3 scripts/build_ragtime_plugin.py \
+  --ragtime ../ragtime --platform unix --architecture x86_64 \
+  --bundled-editor dist/PixelQSO \
+  --output dist/pixelqso-ragtime-linux-x86_64.zip
+```
+
+Windows uses `--platform windows` and `dist/PixelQSO.exe`. The script enforces
+Ragtime's **200 MiB unpacked size limit** and rejects invalid binary signatures
+and mismatched platform metadata. It automatically uses the standalone
+application version from `pyproject.toml` for the bundled plugin runtime and
+manifest. Build this with Python 3.11+.
+
+**Status:** This is a development/CI workflow, not yet a public integrated
+installer release. macOS still needs tested signed `.app`-bundle staging.
+Existing releases up to v0.3.4 remain lightweight plugin ZIPs.
+
+**Important remaining dependency:** Ragtime's *Python plugin itself* still
+needs an available Python 3.8+ interpreter (and `py -3` on Windows). Bundling
+the frozen PixelQSO desktop editor removes the *second PixelQSO install*, but
+does not by itself embed a Python runtime for Ragtime's plugin SDK. The latter
+needs a separate release-gate decision for truly zero-prerequisite installs.
+
 ### Installing or locating the optional editor
 
 For a new machine, install the full PixelQSO application separately with its platform prerequisites (see the root README). For example, with uv installed:

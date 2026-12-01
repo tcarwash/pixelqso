@@ -19,10 +19,13 @@ jobs:
         include:
           - os: ubuntu-22.04
             artifact: pixel-qso-linux-x86_64
+            ragtime_artifact: pixelqso-ragtime-linux-x86_64
           - os: windows-2022
             artifact: pixel-qso-windows-x86_64
+            ragtime_artifact: pixelqso-ragtime-windows-x86_64
           - os: macos-14
             artifact: pixel-qso-macos-arm64
+            ragtime_artifact: none
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +60,63 @@ jobs:
           "$app" --run-data2g-host --help
           "$app" --run-data2g-host --list-modes --kiss-bw 500
           "$app" --run-data2g-host --list-audio-devices
+      # Pin the SDK instead of silently changing plugin behavior when Ragtime
+      # main moves. This same SDK revision is used in development and tests.
+      - name: Test bundled-editor staging and integrity
+        if: runner.os != 'macOS'
+        shell: bash
+        run: python -m unittest discover -s tests -p test_ragtime_bundled_editor.py -q
+
+      - name: Checkout Ragtime SDK for bundled plugin
+        if: runner.os != 'macOS'
+        uses: actions/checkout@v4
+        with:
+          repository: baitisj/ragtime
+          ref: 80426202bc0d03b3905bbfe7b29d0d66c7690b1f
+          path: ragtime-sdk
+          persist-credentials: false
+
+      - name: Build self-contained Ragtime plugin using this desktop executable
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) editor=dist/PixelQSO.exe; target=windows ;;
+            *) editor=dist/PixelQSO; target=unix ;;
+          esac
+          # A release tag must agree with the native plugin's version.
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            python -c "import tomllib,os; actual=tomllib.load(open('pyproject.toml','rb'))['project']['version']; expected=os.environ['GITHUB_REF_NAME'].removeprefix('v'); assert actual == expected, f'App version {actual} differs from tag {expected}'"
+          fi
+          python scripts/build_ragtime_plugin.py \
+            --ragtime ragtime-sdk \
+            --platform "$target" --architecture x86_64 \
+            --bundled-editor "$editor" \
+            --output "${{ matrix.ragtime_artifact }}.zip"
+          python - <<'PYTEST'
+          import hashlib, json, os, zipfile
+          artifact = (
+              "pixelqso-ragtime-windows-x86_64.zip" if os.environ["RUNNER_OS"] == "Windows"
+              else "pixelqso-ragtime-linux-x86_64.zip"
+          )
+          with zipfile.ZipFile(artifact) as archive:
+              assert archive.testzip() is None
+              assert sum(i.file_size for i in archive.infolist()) < 200 * 1024 * 1024
+              doc = json.loads(archive.read("pixelqso/bundled-editor.json"))
+              assert doc["platform"] == ("windows" if os.environ["RUNNER_OS"] == "Windows" else "linux")
+              assert hashlib.sha256(
+                  archive.read("pixelqso/" + doc["file"])
+              ).hexdigest() == doc["sha256"]
+          print("Standalone desktop executable reused verbatim in Ragtime ZIP")
+          PYTEST
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os != 'macOS'
+        with:
+          name: ${{ matrix.ragtime_artifact }}
+          path: ${{ matrix.ragtime_artifact }}.zip
+          if-no-files-found: error
+
       - name: Package Linux / Windows output
         if: runner.os != 'macOS'
         shell: bash
@@ -90,6 +150,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: pixel-qso-*
+          path: release-assets
+          merge-multiple: true
+      - name: Download bundled Ragtime plugin packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pixelqso-ragtime-*
           path: release-assets
           merge-multiple: true
       - name: Publish GitHub Release

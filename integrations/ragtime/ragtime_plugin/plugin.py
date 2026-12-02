@@ -40,6 +40,14 @@ MAX_NOTE = 200
 MAX_CARD_WIDTH = 480
 MAX_CARD_HEIGHT = 360
 MAX_CARD_BUTTONS = 4
+# A Hand window after a message (PLUGINS.md, "Hands"): its delay in
+# seconds, the channels it may ask for, and the largest value a Hand holds.
+HANDS_DELAY_MIN_S = 3.0
+HANDS_DELAY_MAX_S = 20.0
+HANDS_DELAY_S = 5.0
+HANDS_CHANNELS = (8, 20, 40)
+MAX_HAND_VALUE = 0xFFFFFFFF
+HANDS_FIELDS = 4        # what a window takes of a message's room, in bytes
 
 # Ragtime's error codes, beside JSON-RPC's own (PLUGINS.md, "Errors").
 PARSE_ERROR = -32700
@@ -109,9 +117,76 @@ class Message:
         self.locator = params.get("locator")
         # notice.opened only: this was our own send's notice.
         self.ours = bool(params.get("ours", False))
+        # A Hand window after its burst, when the sender asked for one.
+        h = params.get("hands")
+        self.hands = HandsWindow(h) if isinstance(h, dict) else None
 
     def __repr__(self):
         return "Message(%s from %s to %s, %d bytes)" % (self.path, self.sender, self.to, len(self.data))
+
+
+class HandsWindow:
+    """The Hand window a heard message came with (PLUGINS.md, "Hands"):
+    `round` names it, `delay_s` is how long after the burst the Hands go,
+    `channels` how many it has. `can_raise` says whether this station may
+    answer it with `raise_hand`, within `raise_within_s` of hearing it,
+    and `why` why not when it can't."""
+
+    def __init__(self, params):
+        self.raw = params
+        self.round = int(params.get("round", 0))
+        self.delay_s = params.get("delay_s")
+        self.channels = params.get("channels")
+        self.can_raise = bool(params.get("can_raise", False))
+        self.raise_within_s = params.get("raise_within_s")
+        self.why = params.get("why")
+
+    def __repr__(self):
+        return "HandsWindow(round %d, %s)" % (self.round, "can raise" if self.can_raise else self.why)
+
+
+class Hand:
+    """A Hand heard in a window of ours: `sender` raised it (None when only
+    a hash of a call too long for a Hand came, in `hash`) with `value`.
+    `outgoing` is the send whose window it was."""
+
+    def __init__(self, params, outgoing=None):
+        self.raw = params
+        self.id = params.get("id")
+        self.round = params.get("round")
+        self.sender = params.get("from")
+        self.hash = params.get("hash")
+        self.value = int(params.get("value", 0))
+        self.snr = params.get("snr")
+        self.channel = params.get("channel")
+        self.late_ms = params.get("late_ms")
+        self.outgoing = outgoing
+
+    def __repr__(self):
+        return "Hand(%s, %d)" % (self.sender or "#%s" % self.hash, self.value)
+
+
+class RaisedHand:
+    """A Hand of ours answering someone's window, followed as `Outgoing`
+    follows a send. `state` is "asking" until Ragtime answers, then
+    "waiting" (with the host, in `channel`), and at last "sent", "dropped"
+    (the host gave up on it) or "refused" (`reason` says why)."""
+
+    def __init__(self, sender, round, value, on_state):
+        self.sender = sender
+        self.round = round
+        self.value = value
+        self.on_state = on_state
+        self.state = "asking"
+        self.channel = None
+        self.reason = None
+
+    @property
+    def done(self):
+        return self.state in ("sent", "dropped", "refused")
+
+    def __repr__(self):
+        return "RaisedHand(%s round %d, %s)" % (self.sender, self.round, self.state)
 
 
 class Transport:
@@ -150,13 +225,16 @@ class Outgoing:
 
     `state` is "sending" until Ragtime answers, then "accepted", "queued",
     "transmitted", "sealed" (sent sealed on D2G: its seal has gone),
-    "delivered" (ragchew only) or "rejected". `lost` is set when a ragchew
+    "delivered" (ragchew only) or "rejected". A send with a Hand window
+    (`hands`) also gets the Hands heard in it (`hands_heard`, `on_hand`)
+    and then how the window ended (`hands_outcome`, `on_hands_end`). `lost` is set when a ragchew
     ended with it transmitted and never delivered. Once transmitted,
     `time` is when it went and `made` the time in its record's header, as
     the far end hears it.
     """
 
-    def __init__(self, path, to, data, notice, start, on_state, sealed=False):
+    def __init__(self, path, to, data, notice, start, on_state, sealed=False, hands=None, on_hand=None,
+                 on_hands_end=None):
         self.path = path
         self.to = to
         self.data = data
@@ -174,6 +252,16 @@ class Outgoing:
         self.time = None
         self.made = None
         self.lost = False
+        # A Hand window after it (PLUGINS.md, "Hands"): what was asked, the
+        # Hands heard in it, and how it ended ("done", "no_window",
+        # "lost", "not_sent"; None while it may still come).
+        self.hands = hands
+        self.on_hand = on_hand
+        self.on_hands_end = on_hands_end
+        self.round = None
+        self.hands_heard = []
+        self.hands_outcome = None
+        self.hands_short_ms = None
 
     @property
     def rejected(self):
@@ -301,10 +389,20 @@ class Plugin:
     - `on_station(call, locator)`: this station's callsign or locator
       changed.
     - `on_limits(max_data)`: the most a message may hold changed, or
-      whether it may send sealed (`seals`).
+      whether it may send sealed (`seals`) or use Hands (`hands`).
     - `on_theme(theme)`: Ragtime went light or dark (`Theme`, also
       `plugin.theme`). Every layer painted is asked for again after it.
     - `on_shutdown()`: Ragtime is stopping the plugin, or went away.
+
+    Hands (docs/PLUGINS.md, "Hands"):
+
+    - `on_hand(hand)`: a `Hand` was heard in the window after one of our
+      sends (`send(..., hands=True)`).
+    - `on_hands_end(outgoing)`: that window is over;
+      `outgoing.hands_outcome` says how, `outgoing.hands_heard` holds
+      what came.
+    - `on_hand_raised(raised)`: a Hand of ours (`raise_hand`) went, or
+      didn't (`RaisedHand`).
 
     Tabs (docs/PLUGINS.md, "Tabs"):
 
@@ -348,6 +446,9 @@ class Plugin:
         self.locator = ""
         self.max_data = {"broadcast": 0, "session": 0}
         self.seals = False          # it may send sealed: hello's answer and limits say
+        self.hands = False          # it may use Hands: hello's answer and limits say
+        self._windows = {}          # Ragtime's message id -> Outgoing with a Hand window to come
+        self._raised = {}           # (sender, round) -> RaisedHand not yet done
         self.transport = Transport()
         self.partner = None
         self.partner_has_app = None
@@ -415,6 +516,18 @@ class Plugin:
         with `ours` set for our own send's), to show what the line is
         about, in a tab."""
         return self._register("notice_opened", fn)
+
+    def on_hand(self, fn):
+        """fn(hand): a Hand heard in a window of ours (`Hand`)."""
+        return self._register("hand", fn)
+
+    def on_hands_end(self, fn):
+        """fn(outgoing): the window after one of our sends is over."""
+        return self._register("hands_end", fn)
+
+    def on_hand_raised(self, fn):
+        """fn(raised): a Hand of ours went, or didn't (`RaisedHand`)."""
+        return self._register("hand_raised", fn)
 
     def on_card_clicked(self, fn):
         """The operator clicked one of this plugin's cards in a chat:
@@ -662,6 +775,7 @@ class Plugin:
         self.locator = result.get("locator", "")
         self._set_max_data(result.get("max_data"))
         self.seals = bool(result.get("seals", False))
+        self.hands = bool(result.get("hands", False))
         self.has_tabs = bool(result.get("tabs", False))
         self.has_cards = bool(result.get("cards", False))
         if isinstance(result.get("theme"), dict):
@@ -688,6 +802,8 @@ class Plugin:
             self._set_max_data(p.get("max_data"))
             if "seals" in p:
                 self.seals = bool(p.get("seals"))
+            if "hands" in p:
+                self.hands = bool(p.get("hands"))
             self._fire("limits", self.max_data)
         elif method == "station":
             self.call = p.get("call", self.call)
@@ -714,6 +830,12 @@ class Plugin:
             self._fire("card_clicked", p.get("tab", ""), p.get("id", ""), p.get("button", ""))
         elif method == "send.state":
             self._send_state(p)
+        elif method == "hands.heard":
+            self._hand_heard(p)
+        elif method == "hands.end":
+            self._hands_end(p)
+        elif method == "hands.raised":
+            self._hand_raised(p)
         elif method == "session":
             self._session(p)
         elif method == "menu.invoked":
@@ -742,11 +864,60 @@ class Plugin:
     def _changed(self, out):
         if out.done:
             self._outgoing.pop(out.id, None)
+        if out.hands is not None and out.state == "rejected":
+            self._windows.pop(out.id, None)
         if out.on_state is not None:
             try:
                 out.on_state(out)
             except Exception as e:
                 self._report("send state", e)
+
+    def _hand_heard(self, p):
+        out = self._windows.get(p.get("id"))
+        hand = Hand(p, out)
+        if out is not None:
+            if out.round is None:
+                out.round = hand.round
+            out.hands_heard.append(hand)
+            if out.on_hand is not None:
+                try:
+                    out.on_hand(hand)
+                except Exception as e:
+                    self._report("hand", e)
+        self._fire("hand", hand)
+
+    def _hands_end(self, p):
+        out = self._windows.pop(p.get("id"), None)
+        if out is None:
+            return
+        out.round = p.get("round", out.round)
+        out.hands_outcome = p.get("outcome", "done")
+        out.hands_short_ms = p.get("short_ms")
+        if out.on_hands_end is not None:
+            try:
+                out.on_hands_end(out)
+            except Exception as e:
+                self._report("hands end", e)
+        self._fire("hands_end", out)
+
+    def _hand_raised(self, p):
+        key = (p.get("from"), p.get("round"))
+        raised = self._raised.pop(key, None)
+        if raised is None:
+            raised = RaisedHand(p.get("from"), p.get("round"), None, None)
+        raised.state = p.get("state", "sent")
+        if p.get("channel") is not None:
+            raised.channel = p.get("channel")
+        self._raised_changed(raised)
+
+    def _raised_changed(self, raised):
+        if raised.on_state is not None:
+            try:
+                raised.on_state(raised)
+            except Exception as e:
+                self._report("hand state", e)
+        if raised.done:
+            self._fire("hand_raised", raised)
 
     def _session(self, p):
         state = p.get("state")
@@ -767,18 +938,32 @@ class Plugin:
     # --- What the plugin asks of Ragtime ----------------------------------
 
     def send(self, data=b"", path="broadcast", to=None, notice=None, start=False, on_state=None, sealed=False,
-             ride_s=0):
+             ride_s=0, hands=None, on_hand=None, on_hands_end=None):
         """Send `data` (bytes) on D2G ("broadcast") or in the ragchew
         ("session"). Returns an `Outgoing`; `on_state(outgoing)` is called
         each time its state changes. `sealed=True` seals it on D2G, when
         `seals` says this plugin may (docs/PLUGINS.md, "Sealed sends").
         `ride_s` (D2G, unsealed, up to 600) lets it wait that long for a
         burst going anyway, a chat line or another message, before it goes
-        on its own."""
+        on its own.
+
+        `hands` (D2G, unsealed, when `hands` says this plugin may) asks
+        for a Hand window after its burst (docs/PLUGINS.md, "Hands"):
+        True, or {"delay_s": 3 to 20, "channels": 8, 20 or 40}. The
+        plugins that hear it may answer with `raise_hand`; each Hand
+        heard comes to `on_hand(hand)` (and `on_hand` handlers), and the
+        window's end to `on_hands_end(outgoing)`."""
         if path not in ("broadcast", "session"):
             raise ValueError('path must be "broadcast" or "session"')
+        ask = None
+        if hands is not None and hands is not False:
+            ask = {} if hands is True else dict(hands)
+            unknown = set(ask) - {"delay_s", "channels"}
+            if unknown:
+                raise ValueError("hands takes delay_s and channels, not %s" % ", ".join(sorted(unknown)))
         data = bytes(data)
-        out = Outgoing(path, to, data, notice, bool(start), on_state, sealed=bool(sealed))
+        out = Outgoing(path, to, data, notice, bool(start), on_state, sealed=bool(sealed), hands=ask,
+                       on_hand=on_hand, on_hands_end=on_hands_end)
         params = {"path": path, "data": b64encode(data)}
         if to:
             params["to"] = to
@@ -790,12 +975,16 @@ class Plugin:
             params["sealed"] = True
         if ride_s:
             params["ride_s"] = ride_s
+        if ask is not None:
+            params["hands"] = ask
 
         def answered(result):
             result = result or {}
             out.id = result.get("id")
             out._apply(result)
             self._outgoing[out.id] = out
+            if ask is not None and not out.rejected:
+                self._windows[out.id] = out
             early = self._early.pop(out.id, [])
             self._changed(out)
             for p in early:
@@ -814,12 +1003,54 @@ class Plugin:
         self.request("send", params, answered, refused)
         return out
 
-    def room(self, path="broadcast", notice=None):
+    def raise_hand(self, message, value=0, on_state=None, round=None):
+        """Answer the Hand window a heard message came with (its `hands`)
+        with a Hand carrying `value`, 0 to 4294967295 (docs/PLUGINS.md,
+        "Hands"). `message` is the `Message`, or the sender's callsign
+        with `round` given. Returns a `RaisedHand`; `on_state(raised)` is
+        called as it waits and as it goes. Raise within the window's
+        `raise_within_s` of hearing it; one Hand a window."""
+        if isinstance(message, Message):
+            sender = message.sender
+            if round is None:
+                if message.hands is None:
+                    raise ValueError("that message came with no Hand window")
+                round = message.hands.round
+        else:
+            sender = message
+        if round is None:
+            raise ValueError("raise_hand needs the window's round")
+        value = int(value)
+        if not 0 <= value <= MAX_HAND_VALUE:
+            raise ValueError("a Hand's value is 0 to 4294967295")
+        raised = RaisedHand(sender, int(round), value, on_state)
+
+        def answered(result):
+            result = result or {}
+            raised.state = result.get("state", "refused")
+            raised.channel = result.get("channel")
+            raised.reason = result.get("reason")
+            if raised.state == "waiting":
+                self._raised[(raised.sender, raised.round)] = raised
+            self._raised_changed(raised)
+
+        def refused(e):
+            raised.state = "refused"
+            raised.reason = "error"
+            self.log("Ragtime refused a Hand: %s" % e)
+            self._raised_changed(raised)
+
+        self.request("hands.raise", {"from": sender, "round": raised.round, "value": value}, answered, refused)
+        return raised
+
+    def room(self, path="broadcast", notice=None, hands=False):
         """How many bytes of data one message on `path` may carry with
-        this notice."""
+        this notice (and a Hand window, which takes 4)."""
         room = self.max_data.get(path, 0)
         if notice:
             room -= len(notice.encode("utf-8")) + 1
+        if hands:
+            room -= HANDS_FIELDS
         return max(0, room)
 
     def get_transport(self, on_result=None):

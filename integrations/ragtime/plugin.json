@@ -1,7 +1,7 @@
 {
   "id": "pixelqso",
   "name": "PixelQSO",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "api": 1,
   "app": 2,
   "run": [

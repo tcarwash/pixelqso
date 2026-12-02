@@ -36,7 +36,7 @@ class RagtimePluginDelivery(unittest.TestCase):
         manifest = json.loads((ROOT / "integrations/ragtime/plugin.json").read_text())
         self.assertEqual((manifest["id"], manifest["api"], manifest["app"]), ("pixelqso", 1, 2))
         self.assertIn("tabs", manifest["uses"])
-        self.assertEqual(manifest["version"], "0.3.4")
+        self.assertEqual(manifest["version"], "0.3.5")
 
     def test_source_manifest_bundles_complete_sdk_and_license(self):
         """Ragtime's plugin.json picker copies the folder, not a ZIP."""
@@ -119,6 +119,7 @@ print('Manifest-installed PixelQSO works without an external Ragtime SDK')
                         self.assertIn("pixelqso/editor_command.py", files)
                         self.assertIn("pixelqso/receive_history.py", files)
                         self.assertIn("pixelqso/qso_archive.py", files)
+                        self.assertIn("pixelqso/onair_wire.py", files)
                         self.assertIn("pixelqso/starter/cq-radio.json", files)
                         self.assertIn("pixelqso/pixelqso_transfer.py", files)
                         self.assertIn("pixelqso/bridge.py", files)

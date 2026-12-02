@@ -108,3 +108,17 @@ def frames(item, max_bytes):
     packed, card = item["packed"], item["card"]
     return [fragment(card, packed, offset, packed[offset:offset + size])
             for offset in range(0, len(packed), size)]
+
+
+
+
+
+def frames_onair(item, sender, room_first, room_later):
+    """Greedy, independent checked fragments sized *after* air compression."""
+    from onair_wire import segment_v1
+    packed, card = item["packed"], item["card"]
+    if not packed:
+        raise ValueError("card raster is empty")
+    # Segment against on-air size, not the old uncompressed PQI2 size.
+    original = fragment(card, packed, 0, packed)
+    return segment_v1(original, sender, room_first, room_later)

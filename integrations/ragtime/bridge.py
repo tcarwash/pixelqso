@@ -4,8 +4,15 @@ No modem, CAT, or audio is controlled here. All on-air traffic goes through
 Ragtime App 2, with its pacing and operator controls. Standard library only.
 """
 import re
+import json
+import os
+from pathlib import Path
 import socket
 import threading
+
+from onair_wire import (
+    to_air, from_air, status_for_ragtime, segment_v1, budgeted_room,
+)
 
 FEND, FESC, TFEND, TFESC = 0xC0, 0xDB, 0xDC, 0xDD
 KISS_DATA, KISS_ACKMODE = 0, 12
@@ -91,6 +98,16 @@ def first_fragment_notice(payload):
 class PixelQSOBridge:
     def __init__(self, plugin, command_port=18300, kiss_port=18100):
         self.plugin = plugin
+        # A persistent setting outside the installed plugin ZIP.
+        base = (os.environ.get("PIXELQSO_DATA_DIR") or
+                os.environ.get("XDG_CONFIG_HOME") or
+                str(Path.home() / ".config"))
+        self.wire_path = Path(os.environ.get("PIXELQSO_RAGTIME_WIRE_PREF") or
+                              (Path(base) / "pixelqso" / "ragtime-wire.json"))
+        try:
+            self.legacy_wire = json.loads(self.wire_path.read_text()) is True
+        except (OSError, ValueError):
+            self.legacy_wire = False
         self.command_port = int(command_port)
         self.kiss_port = int(kiss_port)
         if (not 1 <= self.command_port <= 65535 or
@@ -112,6 +129,19 @@ class PixelQSOBridge:
         self._ingress_count = 0
         self._busy = False
         self.on_activity = None  # optional native-tab callback on plugin thread
+
+    def set_legacy_wire(self, legacy):
+        """Older Ragtime PixelQSO peers only understand plain PQI2 v1."""
+        self.legacy_wire = bool(legacy)
+        try:
+            self.wire_path.parent.mkdir(parents=True, exist_ok=True)
+            self.wire_path.write_text(json.dumps(self.legacy_wire) + "\n")
+        except OSError as exc:
+            self.plugin.log("Could not persist PixelQSO wire compatibility preference: %s" % exc)
+
+    def for_air(self, payload, path="broadcast"):
+        return (to_air(payload, self.plugin.call or "")
+                if path == "broadcast" and not self.legacy_wire else payload)
 
     def _activity(self, kind, sender, payload, path="broadcast"):
         if self.on_activity is not None:
@@ -379,20 +409,36 @@ class PixelQSOBridge:
                                      self.plugin.partner_has_app is True):
             self._fail("Ragtime session mode requires an active ragchew with PixelQSO")
             return
-        notice = first_fragment_notice(payload) if path == "broadcast" else None
-        if len(payload) > self.plugin.room(path, notice):
+        notice = (first_fragment_notice(payload)
+                  if path == "broadcast" and (self.legacy_wire or
+                     not getattr(self.plugin, "has_cards", False))
+                  else None)
+        try:
+            if path == "broadcast" and not self.legacy_wire:
+                parts = segment_v1(
+                    payload, self.plugin.call,
+                    budgeted_room(self.plugin, notice=notice, path=path),
+                    budgeted_room(self.plugin, path=path))
+            else:
+                parts = [(payload, self.for_air(payload, path))]
+        except (ValueError, TypeError) as exc:
+            self._fail("PixelQSO cannot fit a slow-mode App fragment: %s" % exc)
+            return
+        if not parts or len(parts[0][1]) > self.plugin.room(path, notice):
             self._fail("PixelQSO frame exceeds Ragtime's current plugin limit")
             return
         self._next_ticket += 1
         ticket = self._next_ticket
         self._pending = {"generation": generation, "ticket": ticket,
-                         "tag": tag, "payload": payload, "notice": notice,
+                         "tag": tag, "payload": payload, "parts": parts, "index": 0,
+                         "notice": notice,
                          "path": path, "partner": self.plugin.partner if path == "session" else None,
-                         "since": self.plugin._clock()}
+                         "since": self.plugin._clock(),
+                         "max_wait": max(MAX_WAIT_S, (len(parts) + 1) * 600)}
         self._mark_busy(True)
         self._activity("tx", self.plugin.call, payload, path)
         # Ragtime may budget-throttle or hold a message for several minutes.
-        self.plugin.after(MAX_WAIT_S, self._expire, ticket)
+        self.plugin.after(self._pending["max_wait"], self._expire, ticket)
         # PixelQSO's automatic cardcasting must NOT manufacture operator
         # presence. Ragtime's away/automatic-station safeguards remain in force.
         # Keep its Data2G GUI informed while airtime budget or channel holds
@@ -411,27 +457,39 @@ class PixelQSOBridge:
                  self.plugin.partner_has_app is not True)):
             self._fail("Ragtime partner/session changed before PixelQSO frame transmission")
             return
-        if len(pending["payload"]) > self.plugin.room(pending["path"], pending["notice"]):
+        index = pending["index"]
+        air = pending["parts"][index][1]
+        notice = pending["notice"] if index == 0 else None
+        if len(air) > self.plugin.room(pending["path"], notice):
             self._fail("Ragtime App frame limit changed before PixelQSO transmission")
             return
         pending["sending"] = True
         current_ticket = pending["ticket"]
         try:
-            self.plugin.send(pending["payload"], path=pending["path"],
-                             notice=pending["notice"], start=True,
-                             on_state=lambda out: self._sent_state(current_ticket, out))
+            self.plugin.send(air, path=pending["path"],
+                             notice=notice, start=(index == 0),
+                             on_state=lambda out: self._sent_state(current_ticket, index, out))
         except Exception as exc:
             self._fail("Ragtime send failed: %s" % exc)
 
-    def _sent_state(self, ticket, out):
+    def _sent_state(self, ticket, index, out):
         pending = self._pending
-        if pending is None or pending["ticket"] != ticket:
+        if (pending is None or pending["ticket"] != ticket
+                or pending["index"] != index):
             return
         if out.state in ("accepted", "queued"):
-            held = (" · %s" % out.held) if out.held else ""
-            why = out.why or out.state
-            self._activity("wait", self.plugin.call, "%s%s" % (why, held))
+            self._activity(
+                "wait", self.plugin.call,
+                "PixelQSO subfragment %d/%d: %s" % (
+                    index + 1, len(pending["parts"]), status_for_ragtime(out)))
         if out.state == "transmitted":
+            pending["index"] += 1
+            if pending["index"] < len(pending["parts"]):
+                pending["sending"] = False
+                self._submit(ticket)
+                return
+            # The original editor's KISS ACK is emitted only after EVERY
+            # checked radio subfragment has actually transmitted.
             with self._lock:
                 conn = self._kiss if pending["generation"] == self._generation else None
             if conn is None or not self._send_bytes(conn, kiss_frame(KISS_ACKMODE, pending["tag"])):
@@ -443,7 +501,7 @@ class PixelQSOBridge:
         elif out.state == "rejected":
             if out.retry == "after":
                 delay = max(1.0, float(out.after_s or 1.0))
-                if self.plugin._clock() - pending["since"] + delay < MAX_WAIT_S:
+                if self.plugin._clock() - pending["since"] + delay < pending["max_wait"]:
                     pending["sending"] = False
                     self.plugin.after(delay, self._submit, ticket)
                     return
@@ -460,7 +518,7 @@ class PixelQSOBridge:
                     retries = pending.get("when_ready_retries", 0) + 1
                     pending["when_ready_retries"] = retries
                     delay = min(30.0, float(2 ** min(retries, 5)))
-                    if self.plugin._clock() - pending["since"] + delay < MAX_WAIT_S:
+                    if self.plugin._clock() - pending["since"] + delay < pending["max_wait"]:
                         pending["wait_ready"] = False
                         self.plugin.after(delay, self._submit, ticket)
                     else:
@@ -499,7 +557,8 @@ class PixelQSOBridge:
     def _expire(self, ticket):
         pending = self._pending
         if pending is not None and pending["ticket"] == ticket:
-            self._fail("Ragtime did not transmit the PixelQSO frame within %ds" % MAX_WAIT_S)
+            self._fail("Ragtime did not transmit the PixelQSO frame within %ds" %
+                       pending["max_wait"])
 
     def _fail(self, message):
         self.plugin.log(message)
@@ -529,9 +588,14 @@ class PixelQSOBridge:
         if not message.data:
             # Ragtime already renders invitation/notice-only App records.
             return
-        self._activity("rx", message.sender, message.data, message.path)
+        try:
+            payload = from_air(message.data, message.sender)
+        except ValueError as exc:
+            self.plugin.log("Ignored invalid PixelQSO short App record: %s" % exc)
+            return
+        self._activity("rx", message.sender, payload, message.path)
         with self._lock:
             conn = self._kiss
             opened = self._opened_call is not None
         if conn is not None and opened:
-            self._send_bytes(conn, kiss_frame(KISS_DATA, message.data))
+            self._send_bytes(conn, kiss_frame(KISS_DATA, payload))

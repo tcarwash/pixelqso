@@ -32,6 +32,64 @@ When no editor exists, the plugin logs an **optional editor unavailable** messag
 
 Alternatively start PixelQSO yourself: use the Data2G backend, remote Data2G host, 127.0.0.1, command port 18300, KISS port 18100, and the **same callsign as Ragtime**. Set `PIXELQSO_RAGTIME_OPERATOR_ACTIVITY=1` in PixelQSO's environment when using a version with the bridge's manual-send integration. Older builds still connect, but to authorize a send, first open the native PixelQSO tab and click **I'm here — allow manual send**. A manual PixelQSO Send card click in the updated integration sends an operator-activity notification before its first frame. Automatic cardcasting does *not* impersonate the operator.
 
+## Compact artwork over Ragtime (v0.3.5)
+
+Current PixelQSO Ragtime plugins use the **PQS2** compact transport for
+public App 2 card traffic. This is an on-air transport envelope: it does
+**not** replace PixelQSO's regular PQI2 file format or the local KISS API.
+The receiver immediately restores the original PQI2 fragment before the
+PixelQSO native gallery, contact/QSO library, persistent checked-fragment
+history, and optional external editor process.
+
+PQS2 removes the repeated callsign when it matches Ragtime's attributed
+source, stores variable-length rather than zero-padded grid metadata, and
+applies **independent zlib compression per raster fragment** where useful.
+Every fragment repeats the full-card dimensions, metadata, CRC32 and
+BLAKE2s-8 content ID. Fragments can arrive in any order, be missing, or be
+combined across repeated transmissions and plugin restarts. A partial
+image stays partial rather than being optimistically labeled verified.
+Malformed fragments cannot bypass the existing PixelQSO integrity checks.
+
+The native sender sizes fragments using Ragtime's reported throughput:
+on fast modes, a 32×32 card previously sent as three 190/190/163-byte
+PQI2 fragments can now fit in one compact App record; on very slow FSK
+the sender deliberately chooses smaller fragments that fit below the
+host's airtime allowance. The full editor's loopback bridge also splits
+oversized PQI2 frames into independently checked short on-air pieces,
+**not** acknowledging the editor's original KISS frame until every
+piece has been reported transmitted by Ragtime. Automatic cardcasting
+never manufactures operator activity.
+
+Ragtime, **not PixelQSO**, enforces the current rolling 60 seconds of
+estimated Data2G airtime per 10 minutes. The plugin does not raise this
+limit. At exceptionally low bitrates where even a minimal independently
+decodable fragment cannot fit under the budget, PixelQSO reports that
+constraint before sending rather than queueing an unschedulable packet. Its budget-sized packets are conservative estimates based on
+the active modem's reported bytes/second, with room for additional
+Ragtime framing; the host still determines acceptance and transmission.
+The PixelQSO tab shows actual airtime-budget waits, channel waits,
+radio holds and local TX-complete states. Sending a large card on very
+slow FSK may still take multiple 10-minute airtime windows.
+
+### Older stations and compatibility
+
+**Older Ragtime PixelQSO plugins cannot decode PQS2.** Both versions of
+the *new* plugin can receive legacy plain PQI2 packets. To send to an
+older plugin, enable **Legacy artwork packets · older PixelQSO plugins**
+in the native PixelQSO tab before sending. This setting is persisted
+outside the installed ZIP (under the PixelQSO data/config directory),
+and it applies to the standalone editor bridge as well as native sends.
+The legacy format is unchanged, but may be impractically large for
+slow-FSK Ragtime airtime budgets. No duplicate legacy+compact broadcasts
+are emitted automatically. Private Ragtime sessions remain legacy PQI2.
+
+When Ragtime's separate Hello-optimization change is installed, short
+plugin bursts may additionally avoid an unnecessary due Hello codeword.
+PixelQSO does not depend on that upstream change to decode or send PQS2.
+
+For byte counts, fake-radio qualification and design details, see
+`docs/PIXELQSO-RAGTIME-SLOW-FSK.md`.
+
 ## Native Ragtime tab (current main)
 
 PixelQSO provides a **native Ragtime tab** through the published plugin UI API. A user can select a saved card, see a large preview, and press **Send card...** to send it from Ragtime (the standalone editor is *not* required for that step). Saved artwork comes from the PixelQSO data directory's `cards` and `sent-cards` folders, with several bundled starter cards for a fresh install. Only static images using PixelQSO's standard palettes are offered in the simple picker; animations and editing stay in the full PixelQSO application.

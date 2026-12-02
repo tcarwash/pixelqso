@@ -10,18 +10,28 @@ speaks that wire, with the standard library only:
   paints.
 - `FakeRagtime` and `pair`: Ragtime's end in memory, for a plugin's
   tests, with no Ragtime, radio or process.
+- Hands: `send(..., hands=True)` asks the stations that hear a message
+  to answer with a Hand each (`raise_hand`), for matching and polls.
 """
 
 from .plugin import (
     API_VERSION,
+    HANDS_CHANNELS,
+    HANDS_DELAY_MAX_S,
+    HANDS_DELAY_MIN_S,
+    HANDS_DELAY_S,
+    MAX_HAND_VALUE,
     MAX_CARD_BUTTONS,
     MAX_CARD_HEIGHT,
     MAX_CARD_WIDTH,
     MAX_NOTE,
     MAX_NOTICE,
+    Hand,
+    HandsWindow,
     Message,
     Outgoing,
     Plugin,
+    RaisedHand,
     RpcError,
     Timer,
     Transport,
@@ -29,20 +39,28 @@ from .plugin import (
 )
 from .tabs import Canvas, Key, Pointer, Theme, linear, radial
 from . import ui
-from .fake import FakeClock, FakeRagtime, Sent, advance, pair, pump, start_session
+from .fake import FakeClock, FakeRagtime, Sent, advance, hand_channel, pair, pump, start_session
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 
 __all__ = [
     "API_VERSION",
+    "HANDS_CHANNELS",
+    "HANDS_DELAY_MAX_S",
+    "HANDS_DELAY_MIN_S",
+    "HANDS_DELAY_S",
+    "MAX_HAND_VALUE",
     "MAX_CARD_BUTTONS",
     "MAX_CARD_HEIGHT",
     "MAX_CARD_WIDTH",
     "MAX_NOTE",
     "MAX_NOTICE",
+    "Hand",
+    "HandsWindow",
     "Message",
     "Outgoing",
     "Plugin",
+    "RaisedHand",
     "RpcError",
     "Timer",
     "Transport",
@@ -58,6 +76,7 @@ __all__ = [
     "FakeRagtime",
     "Sent",
     "advance",
+    "hand_channel",
     "pair",
     "pump",
     "start_session",

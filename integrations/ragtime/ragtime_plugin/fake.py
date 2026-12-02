@@ -25,6 +25,7 @@ Nothing runs by itself: `pump()` lets both ends handle what is waiting,
 and `advance(seconds)` moves the clock (and the plugin's timers) on.
 """
 
+import hashlib
 import json
 import re
 
@@ -36,6 +37,12 @@ from .plugin import (
     NOT_STARTED,
     API_NOT_SPOKEN,
     WRONG_APP,
+    HANDS_CHANNELS,
+    HANDS_DELAY_MAX_S,
+    HANDS_DELAY_MIN_S,
+    HANDS_DELAY_S,
+    HANDS_FIELDS,
+    MAX_HAND_VALUE,
     MAX_NOTE,
     MAX_NOTICE,
     b64decode,
@@ -52,6 +59,34 @@ def valid_call(call):
 
 def _plain(text):
     return all(0x20 <= ord(c) != 0x7F for c in text)
+
+
+# A Hand's own length, and the search either side of it (docs/DATA2G.md,
+# "Hands"): a window holds the channel for its delay and these.
+HAND_SECONDS = 10.56
+HAND_SEARCH_S = 0.6
+# A Hand must be with the host this long before its window's Hands go.
+RAISE_MARGIN_S = 1.0
+
+
+def _round_bytes(app, round):
+    return bytes([0x02, (app >> 8) & 0xFF, app & 0xFF, (round >> 8) & 0xFF, round & 0xFF])
+
+
+def hand_channel(call, app, round, channels):
+    """The channel `call` raises its Hand in, in a window of `channels`
+    for app `app`'s round `round`, as Ragtime picks it (PROTOCOL.md,
+    "Plugins' Hands")."""
+    if channels <= 0:
+        return 0
+    d = hashlib.sha256(call.strip().upper().encode("ascii") + _round_bytes(app, round)).digest()
+    return int.from_bytes(d[:4], "big") % channels
+
+
+def hand_tag(caller, app, round):
+    """The tag a window of `caller`'s is armed with, and its Hands sent
+    under (PROTOCOL.md, "Plugins' Hands")."""
+    return hashlib.sha256(caller.strip().upper().encode("ascii") + _round_bytes(app, round)).digest()[4]
 
 
 class FakeClock:
@@ -85,6 +120,8 @@ class Sent:
         self.made = None
         self.lost = False       # the paired fake didn't hear it (lose_next)
         self.ride_until = None  # waits for a burst going anyway until then
+        self.hands = None       # the Hand window asked for: {"delay_s", "channels"}
+        self.round = None       # its round, once it went
 
     def __repr__(self):
         return "Sent(%d, %s to %s, %r, %s)" % (self.id, self.path, self.to, self.data, self.state)
@@ -100,14 +137,24 @@ class FakeRagtime:
     `transmit()`. `seals=True` lets the plugin send sealed, as a manifest
     with "seals": true and the operator's May seal would: a sealed
     message's seal goes `SEAL_AFTER_S` after it, or at `seal()`, and a
-    paired fake that lost it (`lose_next`) then hears it mended."""
+    paired fake that lost it (`lose_next`) then hears it mended.
+
+    `hands=True` lets it use Hands, as a manifest with "hands": true and
+    the operator's May raise hands would (`hands_here=False` plays a host
+    with none). A send with a window goes alone, one window at a time; a
+    paired fake hears the window and may answer it with a Hand, which
+    goes `delay_s` after the burst and is heard in our window, which ends
+    `HAND_SECONDS` and the search after that (or at `end_window()`).
+    `hand()` plays a third station's Hand in our window, and `hear(...,
+    hands=...)` a third station's window."""
 
     SEAL_AFTER_S = 60
 
     VERSION = "0.0-fake"
 
     def __init__(self, call="AG7EW", locator="CN85pm", app=None, clock=None, auto=True,
-                 room_broadcast=229, room_session=4096, seals=False):
+                 room_broadcast=229, room_session=4096, seals=False, hands=False, hands_here=True,
+                 hand_channels=40):
         self.call = call
         self.locator = locator
         self.app = app
@@ -131,7 +178,15 @@ class FakeRagtime:
         self.window_s = 600
         self.bytes_per_s = 20.0     # a slow gear's
         self.seals = seals
+        self.hands = hands
+        self.hands_here = hands_here
+        self.hand_channels = hand_channels
         self._lose = 0
+        self._round = 0
+        self._window = None      # our window open: Sent, round, channels, ends, calls heard
+        self._theirs = []        # windows heard: from, app, round, delay_s, channels, at, raised
+        self._hand = None        # our Hand with the host: from, round, value, channel, goes
+        self.raised = []         # every Hand of ours that went: (from, round, value, channel)
 
         # What the plugin did.
         self.sent = []          # every Sent, in order
@@ -225,6 +280,8 @@ class FakeRagtime:
             did = True
         if self.auto and self._seal_due():
             did = True
+        if self._hands_due():
+            did = True
         return did
 
     # --- Lines from the plugin --------------------------------------------
@@ -260,6 +317,7 @@ class FakeRagtime:
             "chat.note": self._note,
             "chat.card": self._card,
             "session.request_call": self._request_call,
+            "hands.raise": self._raise_hand,
             "operator.active": self._operator_active,
         }.get(method)
         if handler is None and method.startswith("tab."):
@@ -287,6 +345,7 @@ class FakeRagtime:
             "locator": self.locator,
             "max_data": self.limits(),
             "seals": bool(self.seals),
+            "hands": bool(self.hands),
             "tabs": True,
             "cards": True,
             "theme": self._theme_value(),
@@ -315,6 +374,17 @@ class FakeRagtime:
             return self._refuse(rid, "send", INVALID_PARAMS, "to, notice, start, sealed")
         if isinstance(ride_s, bool) or not isinstance(ride_s, (int, float)) or not 0 <= ride_s <= 600:
             return self._refuse(rid, "send", INVALID_PARAMS, "ride_s must be a number of seconds from 0 to 600")
+        hands = p.get("hands")
+        if hands is not None:
+            if not isinstance(hands, dict):
+                return self._refuse(rid, "send", INVALID_PARAMS, "hands must be an object")
+            delay = hands.get("delay_s", HANDS_DELAY_S)
+            channels = hands.get("channels", 0)
+            if isinstance(delay, bool) or not isinstance(delay, (int, float)):
+                return self._refuse(rid, "send", INVALID_PARAMS, "hands.delay_s must be a number of seconds")
+            if isinstance(channels, bool) or not isinstance(channels, (int, float)) or channels != int(channels):
+                return self._refuse(rid, "send", INVALID_PARAMS, "hands.channels must be 8, 20 or 40")
+            hands = {"delay_s": float(delay), "channels": int(channels)}
         sealed = sealed and path == "broadcast"
         mid = self._next_id
         self._next_id += 1
@@ -325,7 +395,7 @@ class FakeRagtime:
                 r["after_s"] = after_s
             self._answer(rid, r)
 
-        taken = len(data) + (len(notice.encode("utf-8")) + 1 if notice else 0)
+        taken = len(data) + (len(notice.encode("utf-8")) + 1 if notice else 0) + (HANDS_FIELDS if hands else 0)
         if len(notice.encode("utf-8")) > MAX_NOTICE or not _plain(notice):
             return reject("bad_notice", "no")
         if taken > self.limits()[path] or (not data and not notice):
@@ -339,6 +409,15 @@ class FakeRagtime:
                 return reject("no_session", "when_ready")
             if to and to != self.partner:
                 return reject("bad_to", "no")
+        if hands is not None:
+            if path == "session" or sealed or not HANDS_DELAY_MIN_S <= hands["delay_s"] <= HANDS_DELAY_MAX_S \
+                    or hands["channels"] not in (0,) + HANDS_CHANNELS:
+                return reject("bad_hands", "no")
+            if not self.hands:
+                return reject("no_hands", "no")
+            if not self.hands_here:
+                return reject("hands_unavailable", "when_ready")
+            ride_s = 0
         if sealed and not self.seals:
             return reject("no_seals", "no")
         if self._waiting() >= 8:
@@ -349,6 +428,7 @@ class FakeRagtime:
             return reject(reason, retry, after_s)
 
         s = Sent(mid, path, to or None, data, notice or None, start, sealed)
+        s.hands = hands
         if ride_s and path == "broadcast" and not sealed:
             s.ride_until = self.clock.wall() + ride_s
         self.sent.append(s)
@@ -643,6 +723,13 @@ class FakeRagtime:
                 waits = s.ride_until is not None and now < s.ride_until
                 if waits != rider:
                     continue
+                if s.hands is not None:
+                    # Alone in its burst, once the one window is free.
+                    if riding or rider or self._window is not None or self._hand is not None:
+                        continue
+                    self._go(s)
+                    did = True
+                    continue
                 if s.path == "broadcast":
                     burst = True
                 self._go(s)
@@ -659,6 +746,8 @@ class FakeRagtime:
         s.time = self.clock.wall()
         s.made = s.time
         self.notify("send.state", {"id": s.id, "state": "transmitted", "time": s.time, "made": s.made})
+        if s.hands is not None:
+            self._open_window(s)
         if self._lose > 0 and s.path == "broadcast":
             self._lose -= 1
             s.lost = True
@@ -698,12 +787,17 @@ class FakeRagtime:
     def _heard_from(self, other, s, repaired=False):
         if s.path == "session" and self.partner != other.call:
             return
+        window = None
+        if s.hands is not None and not repaired:
+            window = {"round": s.round, "delay_s": s.hands["delay_s"], "channels": s.hands["channels"]}
         self.hear(s.data, other.call, to=s.to, path=s.path, notice=s.notice, start=s.start,
-                  locator=other.locator, time=s.made, sealed=s.sealed, repaired=repaired)
+                  locator=other.locator, time=s.made, sealed=s.sealed, repaired=repaired, hands=window)
 
     def hear(self, data, sender, to=None, path="broadcast", notice=None, start=False, snr=None,
-             locator=None, time=None, sealed=False, repaired=False):
-        """Another station's App record for this plugin, heard."""
+             locator=None, time=None, sealed=False, repaired=False, hands=None):
+        """Another station's App record for this plugin, heard. `hands`
+        ({"round", "delay_s", "channels"}) gives it a Hand window, which
+        the plugin may answer with `raise_hand`."""
         p = {
             "path": path,
             "from": sender,
@@ -725,7 +819,139 @@ class FakeRagtime:
             p["sealed"] = True
         if repaired:
             p["repaired"] = True
+        if hands is not None and path == "broadcast":
+            p["hands"] = self._heard_window(sender, hands)
         self.notify("message", p)
+
+    # --- Hands --------------------------------------------------------------
+
+    def _app(self):
+        return int(self.hello.get("app", 0)) if self.hello else 0
+
+    def _open_window(self, s):
+        self._round = (self._round * 40503 + 7919) & 0xFFFF or 1
+        s.round = self._round
+        channels = self.hand_channels if not s.hands["channels"] else min(self.hand_channels, s.hands["channels"])
+        s.hands["channels"] = channels
+        self._window = {"sent": s, "round": s.round, "channels": channels, "delay_s": s.hands["delay_s"],
+                        "ends": self.clock.now + s.hands["delay_s"] + HAND_SECONDS + 2 * HAND_SEARCH_S,
+                        "calls": [], "heard": 0}
+
+    def _heard_window(self, sender, hands):
+        delay = float(hands.get("delay_s", HANDS_DELAY_S))
+        w = {"from": sender, "app": self._app(), "round": int(hands["round"]), "delay_s": delay,
+             "channels": int(hands.get("channels") or self.hand_channels), "at": self.clock.now, "raised": False}
+        if not any(t["from"] == w["from"] and t["round"] == w["round"] for t in self._theirs):
+            self._theirs.append(w)
+        out = {"round": w["round"], "delay_s": delay, "channels": w["channels"],
+               "can_raise": bool(self.hands)}
+        if self.hands:
+            out["raise_within_s"] = max(0.0, delay - RAISE_MARGIN_S)
+        else:
+            out["why"] = "no_hands"
+        return out
+
+    def _raise_hand(self, rid, p):
+        sender, round, value = p.get("from"), p.get("round"), p.get("value")
+        if not isinstance(sender, str) or not _whole(round) or not _whole(value):
+            return self._refuse(rid, "hands.raise", INVALID_PARAMS, "hands.raise needs from, round and value")
+        if not 1 <= round <= 0xFFFF:
+            return self._refuse(rid, "hands.raise", INVALID_PARAMS, "round must be the window's")
+        if not 0 <= value <= MAX_HAND_VALUE:
+            return self._refuse(rid, "hands.raise", INVALID_PARAMS, "value must be 0 to 4294967295")
+
+        def refuse(reason):
+            self._answer(rid, {"state": "refused", "reason": reason})
+
+        if not self.hands:
+            return refuse("no_hands")
+        if not self.hands_here:
+            return refuse("hands_unavailable")
+        t = next((w for w in reversed(self._theirs) if w["from"] == sender and w["round"] == round), None)
+        if t is None:
+            return refuse("no_window")
+        if t["raised"]:
+            return refuse("raised")
+        if self.clock.now > t["at"] + max(0.0, t["delay_s"] - RAISE_MARGIN_S):
+            return refuse("too_late")
+        if self._hand is not None:
+            return refuse("busy")
+        if self.partner:
+            return refuse("in_ragchew")
+        if self.held["broadcast"]:
+            return refuse("held")
+        t["raised"] = True
+        channel = hand_channel(self.call, t["app"], round, min(t["channels"], self.hand_channels))
+        self._hand = {"from": sender, "round": round, "value": int(value), "channel": channel,
+                      "goes": t["at"] + t["delay_s"]}
+        self._answer(rid, {"state": "waiting", "channel": channel})
+
+    def hand(self, sender, value, snr=None, hash=None, late_ms=0):
+        """A third station's Hand, heard in our window that is open: it
+        comes to the plugin as hands.heard. `hash` instead of `sender`
+        plays a call too long for a Hand. False if no window is open, or
+        that station was heard in it already."""
+        w = self._window
+        if w is None:
+            return False
+        key = sender if sender else "#%s" % hash
+        if key in w["calls"]:
+            return False
+        w["calls"].append(key)
+        w["heard"] += 1
+        p = {"id": w["sent"].id, "round": w["round"], "value": int(value), "late_ms": int(late_ms),
+             "channel": hand_channel(sender, self._app(), w["round"], w["channels"]) if sender else 0}
+        if sender:
+            p["from"] = sender
+        else:
+            p["hash"] = int(hash)
+        if snr is not None:
+            p["snr"] = snr
+        self.notify("hands.heard", p)
+        return True
+
+    def end_window(self, outcome="done", short_ms=None):
+        """Our window is over now ("done", "no_window", "lost",
+        "not_sent"). False if none was open."""
+        w = self._window
+        if w is None:
+            return False
+        self._window = None
+        p = {"id": w["sent"].id, "round": w["round"], "outcome": outcome, "heard": w["heard"]}
+        if short_ms:
+            p["short_ms"] = int(short_ms)
+        self.notify("hands.end", p)
+        return True
+
+    def drop_hand(self):
+        """The host gives up on our Hand waiting (its window's burst was
+        never heard to end). False if none waits."""
+        h = self._hand
+        if h is None:
+            return False
+        self._hand = None
+        self.notify("hands.raised", {"from": h["from"], "round": h["round"], "state": "dropped",
+                                     "channel": h["channel"]})
+        return True
+
+    def _hands_due(self):
+        did = False
+        now = self.clock.now
+        h = self._hand
+        if h is not None and now >= h["goes"]:
+            self._hand = None
+            self.raised.append((h["from"], h["round"], h["value"], h["channel"]))
+            self.notify("hands.raised", {"from": h["from"], "round": h["round"], "state": "sent",
+                                         "channel": h["channel"]})
+            other = self.peer
+            if other is not None and other.call == h["from"] and other._window is not None \
+                    and other._window["round"] == h["round"]:
+                other.hand(self.call, h["value"])
+            did = True
+        if self._window is not None and now >= self._window["ends"]:
+            self.end_window("done")
+            did = True
+        return did
 
     # --- The operator and the link ----------------------------------------
 
@@ -808,7 +1034,7 @@ class FakeRagtime:
             self.room["broadcast"] = broadcast
         if session is not None:
             self.room["session"] = session
-        self.notify("limits", {"max_data": self.limits(), "seals": bool(self.seals)})
+        self.notify("limits", self._limits_value())
 
     def set_theme(self, dark=True, **colours):
         """The operator switches Ragtime light or dark: the plugin hears
@@ -833,7 +1059,15 @@ class FakeRagtime:
     def set_seals(self, may):
         """The operator ticks or unticks May seal."""
         self.seals = bool(may)
-        self.notify("limits", {"max_data": self.limits(), "seals": self.seals})
+        self.notify("limits", self._limits_value())
+
+    def set_hands(self, may):
+        """The operator ticks or unticks May raise hands."""
+        self.hands = bool(may)
+        self.notify("limits", self._limits_value())
+
+    def _limits_value(self):
+        return {"max_data": self.limits(), "seals": bool(self.seals), "hands": bool(self.hands)}
 
     def start_session(self, partner, has_app=None):
         """A ragchew with `partner` starts. With `has_app` given, the
@@ -937,6 +1171,10 @@ _ANCHORS = ("nw", "n", "ne", "w", "c", "e", "sw", "s", "se")
 
 def _valid_id(v):
     return isinstance(v, str) and bool(_ID.match(v))
+
+
+def _whole(v):
+    return isinstance(v, int) and not isinstance(v, bool)
 
 
 def _number(v):

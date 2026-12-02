@@ -12,6 +12,7 @@ sys.path[:0] = [str(ROOT / "integrations" / "ragtime")]
 from main import make_plugin
 from ragtime_plugin import FakeRagtime
 from pixelqso_transfer import CardTransferReceiver
+from onair_wire import from_air
 from saved_cards import read_card
 
 
@@ -51,9 +52,13 @@ class DirectSend(unittest.TestCase):
         self.host.pump()
         self.assertEqual(self.host.active, 1)
         self.assertEqual(len(self.host.sent), 1, "one fragment at a time")
+        total = len(self.plugin._handlers["paint"][0].__self__.send_job["frames"])
+        self.assertLessEqual(total, 3)
         self.assertEqual(self.host.sent[0].state, "queued")
         self.assertEqual(self.host.sent[0].to, "N0PXB")
-        self.assertIn("PixelQSO", self.host.sent[0].notice)
+        # Current Ragtime chat cards already announce a received image.
+        # No duplicate notice is needed in the short on-air App record.
+        self.assertIsNone(self.host.sent[0].notice)
         self.assertEqual(len(self.host.sent), 1, "queue does not imply transmission")
         receiver = CardTransferReceiver()
         seen = set()
@@ -63,12 +68,12 @@ class DirectSend(unittest.TestCase):
             self.host.pump()
             for msg in self.host.sent:
                 if msg.id not in seen and msg.state == "transmitted":
-                    _, report = receiver.feed("N0PXA", msg.data)
+                    _, report = receiver.feed("N0PXA", from_air(msg.data, "N0PXA"))
                     seen.add(msg.id)
             if len(seen) == len(self.host.sent) and all(m.state == "transmitted" for m in self.host.sent):
                 break
-        self.assertEqual(len(self.host.sent), 3)
-        self.assertEqual(len(seen), 3)
+        self.assertEqual(len(self.host.sent), total)
+        self.assertEqual(len(seen), total)
         self.assertTrue(report["exact"])
         self.assertEqual(report["callsign"], "N0PXA")
         self.assertIn("remote reception not confirmed", self.host.tabs["pixelqso"]["status"])

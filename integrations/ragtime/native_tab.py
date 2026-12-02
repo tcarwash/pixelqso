@@ -12,7 +12,8 @@ import zlib
 from ragtime_plugin import ui
 
 from pixelqso_transfer import CardTransferReceiver, PALETTES
-from saved_cards import saved_cards, frames
+from saved_cards import saved_cards, frames, frames_onair
+from onair_wire import status_for_ragtime, budgeted_room
 from receive_history import ReceiveHistory, frame_key
 from qso_archive import RagtimeQsoArchive
 
@@ -254,6 +255,9 @@ class PixelQSOTab:
         return [
             ui.label("Radio: " + link),
             ui.label("Editor: " + ("connected" if attached else "not connected")),
+            ui.check("legacy-wire", "Legacy artwork packets · older PixelQSO plugins",
+                     checked=self.bridge.legacy_wire,
+                     tip="Use full PQI2 on air; new plugins decode both formats. Compact mode saves FSK airtime."),
             ui.label("RX %d  ·  TX %d frames" % (self.received_frames, self.sent_frames)),
             ui.label("Cards sending / queued: %d / %d" %
                      (int(self.send_job is not None), len(self.send_queue))),
@@ -608,6 +612,11 @@ class PixelQSOTab:
             self.plugin.operator_active()
             self.progress = "Operator present — manual PixelQSO sending permitted by Ragtime"
             self.updated()
+        elif control == "legacy-wire":
+            self.bridge.set_legacy_wire(value is True)
+            self.progress = ("Using legacy PQI2 packets for older stations" if self.bridge.legacy_wire
+                             else "Compact Ragtime PixelQSO packets enabled")
+            self.updated()
         elif control == "refresh":
             self._refresh_saved()
             self.updated()
@@ -665,15 +674,25 @@ class PixelQSOTab:
         path = ("session" if self.plugin.transport.session_up and
                 self.plugin.partner_has_app is True and
                 (not target or target == self.plugin.partner) else "broadcast")
-        notice = "shares PixelQSO artwork" if path == "broadcast" else None
+        notice = ("shares PixelQSO artwork" if path == "broadcast"
+                  and (self.bridge.legacy_wire or
+                       not getattr(self.plugin, "has_cards", False)) else None)
         try:
-            payloads = frames(self.saved[chosen_key], self.plugin.room(path, notice))
+            if path == "broadcast" and not self.bridge.legacy_wire:
+                paired = frames_onair(
+                    self.saved[chosen_key], self.plugin.call,
+                    budgeted_room(self.plugin, notice=notice, path=path),
+                    budgeted_room(self.plugin, path=path))
+                payloads, onair = zip(*paired)
+            else:
+                payloads = frames(self.saved[chosen_key], self.plugin.room(path, notice))
+                onair = payloads
         except ValueError as exc:
             self.plugin.tell("Cannot send this card: " + str(exc), tab=TAB)
             return
         self.plugin.operator_active()  # Explicit user action only, not later queue progress.
-        job = {"frames": payloads, "index": 0, "path": path,
-               "to": target or None, "card": chosen_key}
+        job = {"frames": payloads, "air_frames": onair, "index": 0, "path": path,
+               "to": target or None, "card": chosen_key, "notice": notice}
         self.reply_to = None
         self.send_queue.append(job)
         if self.send_job is None:
@@ -709,12 +728,14 @@ class PixelQSOTab:
             self._start_next_card()
             return
         payload = job["frames"][i]
-        self.progress = "Sending card fragment %d of %d" % (i + 1, len(job["frames"]))
+        onair = job["air_frames"][i]
+        self.progress = "Sending fragment %d/%d · %d B on air (original %d B)" % (
+            i + 1, len(job["frames"]), len(onair), len(payload))
         self.activity("tx", self.plugin.call, payload, job["path"])
         self.updated()
         try:
-            self.plugin.send(payload, path=job["path"], to=job["to"],
-                             notice="shares PixelQSO artwork" if i == 0 and job["path"] == "broadcast" else None,
+            self.plugin.send(onair, path=job["path"], to=job["to"],
+                             notice=(job["notice"] if i == 0 else None),
                              start=(i == 0),
                              on_state=lambda out: self._send_state(job, i, out))
         except Exception as exc:
@@ -732,7 +753,8 @@ class PixelQSOTab:
             self._stop_card_queue("Card not transmitted: " +
                                   (out.reason or "Ragtime rejected it"))
         elif out.state in ("queued", "accepted"):
-            self.progress = "Card fragment %d/%d: %s" % (index + 1, len(job["frames"]), out.held or "queued")
+            self.progress = "Card fragment %d/%d: %s" % (
+                index + 1, len(job["frames"]), status_for_ragtime(out))
             self.updated()
 
     def _contact(self, action, values):

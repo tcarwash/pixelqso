@@ -51,6 +51,17 @@ def png_preview(assembly, report):
             chunk(b"IDAT", zlib.compress(scanlines, 6)) + chunk(b"IEND", b""))
 
 
+def nearest_report(report, width, height):
+    """Reduce palette indices and coverage together, never interpolate colors."""
+    sw, sh = report["width"], report["height"]
+    indices = [min(sh - 1, (2*y + 1)*sh//(2*height))*sw +
+               min(sw - 1, (2*x + 1)*sw//(2*width))
+               for y in range(height) for x in range(width)]
+    return dict(report, width=width, height=height,
+                pixels=[report["pixels"][i] for i in indices],
+                pixel_coverage=[report["pixel_coverage"][i] for i in indices])
+
+
 def paint_pixel_art(canvas, report, x, y, scale):
     """Draw checked pixels as integer-sized solid cells, never as scaled PNG.
 
@@ -491,6 +502,10 @@ class PixelQSOTab:
             canvas.brush("#14151a")
             canvas.rect(tx + 19, top + 4, 65, 65)
             r = item["report"]
+            if max(r["width"], r["height"]) > 62:
+                ratio = 62 / max(r["width"], r["height"])
+                r = nearest_report(r, max(1, int(r["width"] * ratio)),
+                                   max(1, int(r["height"] * ratio)))
             step = max(1, min(2, 62 // max(r["width"], r["height"])))
             art_w, art_h = r["width"] * step, r["height"] * step
             paint_pixel_art(canvas, r, int(tx + 51 - art_w // 2),
@@ -558,15 +573,15 @@ class PixelQSOTab:
             # When the window is too small for even 1:1, we must reduce it.
             factor = min(width_for_preview / r["width"],
                          height_for_preview / r["height"])
-            draw_w, draw_h = r["width"] * factor, r["height"] * factor
+            draw_w, draw_h = max(1, int(r["width"] * factor)), max(1, int(r["height"] * factor))
         x, y = int(max(12, (w - draw_w) // 2)), 70
         canvas.pen("@grey", 1)
         canvas.brush("#dddddd")
         canvas.rect(x - 2, y - 2, draw_w + 4, draw_h + 4, 3)
         if factor >= 1:
             paint_pixel_art(canvas, r, x, y, factor)
-        elif self.image_ready:
-            canvas.image(IMAGE, x, y, draw_w, draw_h)
+        else:
+            paint_pixel_art(canvas, nearest_report(r, draw_w, draw_h), x, y, 1)
         canvas.font(14)
         canvas.text_colour("@face_text")
         caption_limit = h - 145 if self.saved and h >= 230 else h - 67

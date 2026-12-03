@@ -175,6 +175,34 @@ class EditorSetupUI(unittest.TestCase):
             self.assertEqual(spawn.call_args.args[0], ["/mock/pixel-qso"])
         plugin.stop()
 
+    def test_busy_editor_port_does_not_prevent_native_startup(self):
+        import socket
+        with socket.socket() as busy, socket.socket() as other:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen(1)
+            other.bind(("127.0.0.1", 0))
+            port = other.getsockname()[1]
+            other.close()
+            plugin, bridge = make_plugin(port, busy.getsockname()[1])
+            fake = FakeRagtime(call="N0PXD", app=2, auto=False)
+            try:
+                fake.attach(plugin)
+                fake.pump()
+                self.assertIn("pixelqso", fake.tabs)
+                self.assertFalse(plugin.failed)
+                self.assertEqual(fake.errors, [])
+                # First port must have been released after second bind failed.
+                with socket.socket() as check:
+                    check.bind(("127.0.0.1", port))
+                busy.close()
+                with patch("main.resolve_command", return_value=(None, "Not installed")):
+                    fake.invoke_menu("editor", "N0PXB")
+                    fake.pump()
+                self.assertEqual(len(bridge._listeners), 2)
+                self.assertFalse(plugin.failed)
+            finally:
+                plugin.stop()
+
     def test_explicit_autostart_opt_in_still_works(self):
         plugin, bridge = make_plugin(start_bridge=True)
         fake = FakeRagtime(call="N0PXC", app=2, auto=False)

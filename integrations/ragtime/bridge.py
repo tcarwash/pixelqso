@@ -156,11 +156,11 @@ class PixelQSOBridge:
         try:
             for port in (self.command_port, self.kiss_port):
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                listeners.append(sock)
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 sock.bind(("127.0.0.1", port))
                 sock.listen(2)
                 sock.settimeout(0.25)
-                listeners.append(sock)
         except OSError:
             for sock in listeners:
                 sock.close()

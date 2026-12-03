@@ -115,8 +115,27 @@ def make_plugin(command_port=None, kiss_port=None, *, start_bridge=True, auto_st
     plugin = Plugin(app=APP, name="PixelQSO", version=VERSION, max_data=4096)
     bridge = PixelQSOBridge(plugin, command_port, kiss_port)
     process = [None]
+    bridge_ready = False
+
+    def ensure_bridge():
+        nonlocal bridge_ready
+        if bridge_ready or not start_bridge:
+            return True
+        try:
+            bridge.start()
+        except OSError as exc:
+            plugin.log("PixelQSO optional editor bridge unavailable: %s" % exc)
+            tab.progress = "Editor bridge unavailable; native card exchange still works"
+            tab.updated()
+            return False
+        bridge_ready = True
+        return True
 
     def launch(*, focus=True):
+        if not ensure_bridge():
+            if focus:
+                plugin.note("Editor bridge ports are busy. Close the conflicting application and retry Open PixelQSO editor.")
+            return
         # Keep the PID record across plugin restarts: the editor may contain
         # unsaved artwork and should not be killed/replaced by Restart.
         pid_file = _editor_pid_file(bridge)
@@ -240,19 +259,11 @@ def make_plugin(command_port=None, kiss_port=None, *, start_bridge=True, auto_st
             menu_item("invite", "Invite to exchange artwork", needs="broadcast"),
             menu_item("ragchew", "Ask for a ragchew", needs="broadcast"),
         ])
-        if start_bridge:
-            try:
-                bridge.start()
-                # The native PixelQSO tab is fully useful on its own. Only
-                # open the optional Qt editor when an operator requests it,
-                # unless they explicitly opt in to legacy autostart.
-                if auto_start_editor and os.environ.get("PIXELQSO_RAGTIME_AUTOSTART", "0").strip() == "1":
-                    launch(focus=False)
-            except OSError as exc:
-                plugin.log("PixelQSO loopback bind failed: %s" % exc)
-                plugin.failed = exc
-                plugin.stop()
-                return
+        # The editor bridge is optional; a port conflict must never stop
+        # the native Ragtime plugin. Opening the editor retries the bind.
+        if start_bridge and ensure_bridge():
+            if auto_start_editor and os.environ.get("PIXELQSO_RAGTIME_AUTOSTART", "0").strip() == "1":
+                launch(focus=False)
         # Keep checked PixelQSO fragments across plugin restarts. The receive
         # cache is operator-scoped and never publishes its old chat cards
         # when restored; new copies advance the existing assembly.

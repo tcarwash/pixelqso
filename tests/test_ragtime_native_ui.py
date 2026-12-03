@@ -207,6 +207,24 @@ class NativePixelQSO(unittest.TestCase):
         self.assertTrue(all(op[1].startswith("#") and len(op[1]) == 7
                             for op in canvas.ops if op[0] == "brush"))
 
+    def test_small_preview_uses_nearest_palette_pixels_not_bitmap(self):
+        from native_tab import nearest_report
+        report = {"width": 4, "height": 2, "palette_id": 0,
+                  "pixels": list(range(8)), "pixel_coverage": [True, False]*4}
+        reduced = nearest_report(report, 2, 1)
+        self.assertEqual(reduced["pixels"], [5, 7])
+        self.assertEqual(reduced["pixel_coverage"], [False, False])
+        self.open()
+        tab = self.plugin._handlers["paint"][0].__self__
+        item = tab._preview_item()
+        from unittest.mock import patch
+        large = dict(item["report"], width=80, height=80,
+                     pixels=[0, 1]*3200, pixel_coverage=[True]*6400)
+        with patch.object(tab, "_preview_item", return_value=dict(item, report=large)):
+            ops = self.fake.paint("pixelqso", width=100, height=200)
+        self.assertFalse(any(op[0] == "image" for op in ops))
+        self.assertTrue(any(op[0] == "rect" for op in ops))
+
     def test_thumbnail_picker_selects_card_without_transmitting(self):
         self.open()
         tab = self.plugin._handlers["paint"][0].__self__

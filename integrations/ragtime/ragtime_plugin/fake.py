@@ -49,6 +49,7 @@ from .plugin import (
     b64encode,
 )
 from .tabs import Theme
+from . import globus
 
 _CALL = re.compile(r"^[A-Z0-9/-]{1,10}$")
 
@@ -194,6 +195,14 @@ class FakeRagtime:
         self.cards = []         # chat.card params as shown; one sent again under its id replaces it
         self.menu = []
         self.menu_for = {}
+        # Globus (PLUGINS.md, "Globus"): the plugin's layers, layer id ->
+        # globus.layer's params, in the order first drawn; whether it
+        # listens for clicks and hover; its items on the globe's menu.
+        self.globus_layers = {}
+        self.globus_clicks = False
+        self.globus_hover_on = False
+        self.globus_menu_items = []
+        self._hover_key = None
         self.call_requests = []  # (call, why)
         self.active = 0          # operator.active calls
         self.errors = []         # (method, code) of requests refused
@@ -314,6 +323,10 @@ class FakeRagtime:
             "transport.get": lambda rid, p: self._answer(rid, self.transport()),
             "menu.set": self._menu_set,
             "menu.set_for": self._menu_set_for,
+            "menu.set_globus": self._menu_set_globus,
+            "globus.layer": self._globus_layer,
+            "globus.remove": self._globus_remove,
+            "globus.listen": self._globus_listen,
             "chat.note": self._note,
             "chat.card": self._card,
             "session.request_call": self._request_call,
@@ -348,6 +361,7 @@ class FakeRagtime:
             "hands": bool(self.hands),
             "tabs": True,
             "cards": True,
+            "globus": True,
             "theme": self._theme_value(),
         })
         self.notify("transport", self.transport())
@@ -469,6 +483,106 @@ class FakeRagtime:
         else:
             self.menu_for.pop(call, None)
         self._answer(rid, {})
+
+    # --- Globus -------------------------------------------------------------
+
+    def _menu_set_globus(self, rid, p):
+        items = p.get("items")
+        why = _check_items(items, top=True, globus=True)
+        if why:
+            return self._refuse(rid, "menu.set_globus", INVALID_PARAMS, why)
+        self.globus_menu_items = items
+        self._answer(rid, {})
+
+    def _globus_layer(self, rid, p):
+        why = globus.check_layer(p)
+        if not why:
+            others = [l for k, l in self.globus_layers.items() if k != p["layer"]]
+            if p["layer"] not in self.globus_layers and len(self.globus_layers) >= globus.MAX_LAYERS:
+                why = "a plugin may have 4 layers"
+            elif len(p["marks"]) + sum(len(l["marks"]) for l in others) > globus.MAX_MARKS:
+                why = "more than 500 marks in the plugin's layers"
+            elif globus.places_in(p["marks"]) + sum(globus.places_in(l["marks"]) for l in others) > globus.MAX_PLACES:
+                why = "more than 2,000 places in the plugin's layers"
+        if why:
+            return self._refuse(rid, "globus.layer", INVALID_PARAMS, why)
+        self.globus_layers[p["layer"]] = dict(p)
+        self._answer(rid, {})
+
+    def _globus_remove(self, rid, p):
+        if not isinstance(p.get("layer"), str):
+            return self._refuse(rid, "globus.remove", INVALID_PARAMS, "layer missing")
+        self.globus_layers.pop(p["layer"], None)
+        self._answer(rid, {})
+
+    def _globus_listen(self, rid, p):
+        if not isinstance(p.get("on"), bool) or not isinstance(p.get("hover", False), bool):
+            return self._refuse(rid, "globus.listen", INVALID_PARAMS, "on must be true or false, and hover too")
+        self.globus_clicks = p["on"]
+        hover = p.get("hover", False)
+        if hover != self.globus_hover_on:
+            self._hover_key = None
+        self.globus_hover_on = hover
+        self._answer(rid, {})
+
+    def hears_globus_clicks(self):
+        return self.globus_clicks or any(l.get("clicks") for l in self.globus_layers.values())
+
+    def _spot(self, lat, lon, mark, station):
+        spot = {"lat": round(lat, 2), "lon": round(lon, 2), "locator": globus.locator_of(lat, lon)}
+        if mark is not None:
+            layer, id = mark
+            assert layer in self.globus_layers, "no layer %r" % layer
+            assert any(m.get("id") == id for m in self.globus_layers[layer]["marks"]), "no mark %r" % id
+            spot["mark"] = {"layer": layer, "id": id}
+        if station:
+            spot["station"] = station
+        return spot
+
+    def globus_click(self, lat, lon, mark=None, station=None, shift=False, ctrl=False, alt=False):
+        """The operator clicks the globe at lat, lon: on the plugin's own
+        mark (layer, id), on a station's dot, or neither. Heard only while
+        the plugin listens. True when it was sent."""
+        if not self.hears_globus_clicks():
+            return False
+        spot = self._spot(lat, lon, mark, station)
+        spot.update({"shift": shift, "ctrl": ctrl, "alt": alt})
+        self.active += 1
+        self.notify("globus.clicked", spot)
+        return True
+
+    def globus_hover(self, lat, lon, mark=None, station=None):
+        """The pointer rests at lat, lon. Sent while the plugin listens
+        with hover, when the square, mark or station there is new. True
+        when it was sent."""
+        if not self.globus_hover_on:
+            return False
+        spot = self._spot(lat, lon, mark, station)
+        key = (spot["locator"], json.dumps(spot.get("mark")), station)
+        if key == self._hover_key:
+            return False
+        self._hover_key = key
+        self.notify("globus.hover", spot)
+        return True
+
+    def globus_hover_off(self):
+        """The pointer leaves the globe."""
+        if not self.globus_hover_on or self._hover_key in (None, "off"):
+            return False
+        self._hover_key = "off"
+        self.notify("globus.hover", {"off": True})
+        return True
+
+    def globus_menu(self, item, lat, lon, station=None, mark=None):
+        """The operator picks one of the plugin's items on the globe's
+        menu, opened at lat, lon."""
+        ids = [i.get("id") for i in self.globus_menu_items]
+        ids += [j.get("id") for i in self.globus_menu_items for j in i.get("items", [])]
+        assert item in ids, "no item %r on the globe's menu" % item
+        spot = self._spot(lat, lon, mark, None)
+        spot.update({"item": item, "call": station or "", "from": "globus"})
+        self.active += 1
+        self.notify("menu.invoked", spot)
 
     def _note(self, rid, p):
         tab, text = p.get("tab"), p.get("text")
@@ -1407,7 +1521,7 @@ def check_card(p):
     return None
 
 
-def _check_items(items, top):
+def _check_items(items, top, globus=False):
     if not isinstance(items, list):
         return "items must be a list"
     if len(items) > 12:
@@ -1419,14 +1533,15 @@ def _check_items(items, top):
             return "an item's id: a string of at most 32 characters"
         if not isinstance(item.get("label"), str) or not item["label"] or len(item["label"]) > 48:
             return "an item's label: a string of at most 48 characters"
-        if item.get("needs", "any") not in ("any", "broadcast", "session"):
-            return "needs: any, broadcast or session"
+        needs = ("any", "broadcast", "session", "station") if globus else ("any", "broadcast", "session")
+        if item.get("needs", "any") not in needs:
+            return "needs: " + ", ".join(needs)
         if "check" in item and not isinstance(item["check"], bool):
             return "check must be true or false"
         if "items" in item:
             if not top:
                 return "submenus are one level deep"
-            why = _check_items(item["items"], top=False)
+            why = _check_items(item["items"], top=False, globus=globus)
             if why:
                 return why
     return None

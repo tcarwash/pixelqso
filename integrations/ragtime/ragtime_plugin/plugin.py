@@ -84,8 +84,9 @@ def b64decode(text):
 
 
 def menu_item(id, label, needs=None, check=None, items=None):
-    """One item for `set_menu` or `set_menu_for` (PLUGINS.md, "The
-    callsign menu"). `needs` is "any", "broadcast" or "session"; `check`
+    """One item for `set_menu`, `set_menu_for` or `set_globus_menu`
+    (PLUGINS.md, "The callsign menu"). `needs` is "any", "broadcast" or
+    "session", or on the globe's menu "station"; `check`
     makes it a tick box, ticked or not; `items` makes it a submenu."""
     item = {"id": id, "label": label}
     if needs is not None:
@@ -123,6 +124,41 @@ class Message:
 
     def __repr__(self):
         return "Message(%s from %s to %s, %d bytes)" % (self.path, self.sender, self.to, len(self.data))
+
+
+class GlobusClick:
+    """Where the operator clicked, pointed or right-clicked on Globus
+    (PLUGINS.md, "Globus"): `lat` and `lon` in degrees, to 0.01;
+    `locator`, the 6-character square there; `mark`, (layer, id) of this
+    plugin's own mark there, or None; `station`, the callsign of a
+    station's dot there, or None; `shift`, `ctrl`, `alt`, the keys held
+    (clicks only). A hover's `off` is True when the pointer left the
+    globe, with no place."""
+
+    def __init__(self, params):
+        self.raw = params
+        self.off = bool(params.get("off", False))
+        self.lat = params.get("lat")
+        self.lon = params.get("lon")
+        self.locator = params.get("locator")
+        m = params.get("mark")
+        self.mark = (m.get("layer", ""), m.get("id", "")) if isinstance(m, dict) else None
+        self.station = params.get("station") or params.get("call") or None
+        self.shift = bool(params.get("shift", False))
+        self.ctrl = bool(params.get("ctrl", False))
+        self.alt = bool(params.get("alt", False))
+
+    def __repr__(self):
+        if self.off:
+            return "GlobusClick(off)"
+        return "GlobusClick(%s %.2f %.2f%s%s)" % (
+            self.locator, self.lat or 0.0, self.lon or 0.0,
+            " mark %s/%s" % self.mark if self.mark else "",
+            " station %s" % self.station if self.station else "")
+
+
+# A hover is told as a click is, with `off` when the pointer left.
+GlobusHover = GlobusClick
 
 
 class HandsWindow:
@@ -454,6 +490,7 @@ class Plugin:
         self.partner_has_app = None
         self.has_tabs = False       # this Ragtime shows plugins' tabs: hello's answer says
         self.has_cards = False      # and cards in chat (chat.card)
+        self.has_globus = False     # and layers, clicks, hover and a menu on Globus
         self.theme = Theme()        # light or dark: hello's answer and theme.changed say
         self.open_tabs = set()      # tabs opened and not closed since
         self.plugin_dir = os.environ.get("RAGTIME_PLUGIN_DIR") or os.getcwd()
@@ -534,6 +571,23 @@ class Plugin:
         fn(tab, id, button), `button` "" for the picture, else the
         button's id."""
         return self._register("card_clicked", fn)
+
+    def on_globus_click(self, fn):
+        """fn(click): a click on Globus (a `GlobusClick`), while this
+        plugin listens (`globus_listen`, or a layer with clicks=True)."""
+        return self._register("globus_click", fn)
+
+    def on_globus_hover(self, fn):
+        """fn(hover): the pointer over Globus moved onto something new
+        (a `GlobusClick`, `off` when it left), after
+        `globus_listen(hover=True)`."""
+        return self._register("globus_hover", fn)
+
+    def on_globus_menu(self, fn):
+        """fn(item, click): an item of `set_globus_menu` picked on the
+        globe's menu, with where it was opened (a `GlobusClick`). With no
+        handler here, `on_menu`'s handlers hear it, from "globus"."""
+        return self._register("globus_menu", fn)
 
     def _fire(self, event, *args):
         for fn in list(self._handlers.get(event, ())):
@@ -778,6 +832,7 @@ class Plugin:
         self.hands = bool(result.get("hands", False))
         self.has_tabs = bool(result.get("tabs", False))
         self.has_cards = bool(result.get("cards", False))
+        self.has_globus = bool(result.get("globus", False))
         if isinstance(result.get("theme"), dict):
             self.theme = Theme(result["theme"])
         self.ready = True
@@ -839,7 +894,14 @@ class Plugin:
         elif method == "session":
             self._session(p)
         elif method == "menu.invoked":
-            self._fire("menu", p.get("item", ""), p.get("call", ""), p.get("from", "other"))
+            if p.get("from") == "globus" and "lat" in p and self._handlers.get("globus_menu"):
+                self._fire("globus_menu", p.get("item", ""), GlobusClick(p))
+            else:
+                self._fire("menu", p.get("item", ""), p.get("call", ""), p.get("from", "other"))
+        elif method == "globus.clicked":
+            self._fire("globus_click", GlobusClick(p))
+        elif method == "globus.hover":
+            self._fire("globus_hover", GlobusClick(p))
         elif method == "window.raise":
             self._fire("window_raise")
         elif method == "tab.pointer":
@@ -1068,6 +1130,32 @@ class Plugin:
     def set_menu_for(self, call, items):
         """Extra items for one station; an empty list removes them."""
         self.request("menu.set_for", {"call": call, "items": list(items)})
+
+    # --- Globus (PLUGINS.md, "Globus") -------------------------------------
+
+    def globus_layer(self, layer, title, marks, visible=True, clicks=False, on_result=None):
+        """Draw a layer of marks on Globus (`ragtime_plugin.globus` makes
+        them), or draw it again: what it held before is replaced. At most
+        4 layers, 500 marks and 2,000 places in all. `clicks` has this
+        plugin hear every click on the globe (`on_globus_click`)."""
+        params = {"layer": layer, "title": title, "marks": list(marks), "visible": bool(visible),
+                  "clicks": bool(clicks)}
+        self.request("globus.layer", params, on_result)
+
+    def globus_remove(self, layer):
+        """Take a layer off the globe and out of the Layers list."""
+        self.request("globus.remove", {"layer": layer})
+
+    def globus_listen(self, on=True, hover=False):
+        """Hear clicks on Globus (`on_globus_click`) and, with hover, the
+        pointer over it (`on_globus_hover`)."""
+        self.request("globus.listen", {"on": bool(on), "hover": bool(hover)})
+
+    def set_globus_menu(self, items):
+        """This plugin's items on the globe's right-click menu (`menu_item`
+        makes them; `needs` may also be "station", for a station's dot
+        under the pointer). An empty list takes them off."""
+        self.request("menu.set_globus", {"items": list(items)})
 
     def note(self, text, tab="broadcast", call=None):
         """A line in the Broadcast or Session tab, on this station only."""

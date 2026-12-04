@@ -19,7 +19,18 @@ from editor_command import (resolve_command, parse_command, saved_command,
                             save_command)  # noqa: E402
 
 APP = 2
-VERSION = "0.3.5"
+VERSION = "0.3.5"  # Lightweight plugin's independent release version.
+
+
+def _version():
+    # The PyInstaller executable is also the headless Ragtime plugin.
+    # Its authoritative app version is embedded from the same pyproject.toml
+    # used by the standalone build, never a separately installed PixelQSO.
+    if getattr(sys, "frozen", False):
+        import tomllib
+        with (Path(sys._MEIPASS) / "pyproject.toml").open("rb") as f:
+            return str(tomllib.load(f)["project"]["version"])
+    return VERSION
 
 
 def _pid_token(pid):
@@ -112,7 +123,7 @@ def make_plugin(command_port=None, kiss_port=None, *, start_bridge=True, auto_st
     """Construct the plugin; no ports are bound until Ragtime answers hello."""
     command_port = command_port or os.environ.get("PIXELQSO_RAGTIME_COMMAND_PORT", "18300")
     kiss_port = kiss_port or os.environ.get("PIXELQSO_RAGTIME_KISS_PORT", "18100")
-    plugin = Plugin(app=APP, name="PixelQSO", version=VERSION, max_data=4096)
+    plugin = Plugin(app=APP, name="PixelQSO", version=_version(), max_data=4096)
     bridge = PixelQSOBridge(plugin, command_port, kiss_port)
     process = [None]
     bridge_ready = False

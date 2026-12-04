@@ -3,7 +3,7 @@ name: Build desktop applications
 on:
   workflow_dispatch:
   push:
-    branches: [main, d2g_first, data2g_integration]
+    branches: [main, d2g_first, data2g_integration, integration/unified-production-20261204]
     tags: ["v*"]
   pull_request:
     branches: [main]
@@ -19,10 +19,16 @@ jobs:
         include:
           - os: ubuntu-22.04
             artifact: pixel-qso-linux-x86_64
+            ragtime_artifact: pixelqso-ragtime-linux-x86_64
           - os: windows-2022
             artifact: pixel-qso-windows-x86_64
-          - os: macos-14
+            ragtime_artifact: pixelqso-ragtime-windows-x86_64
+          - os: macos-15
             artifact: pixel-qso-macos-arm64
+            ragtime_artifact: pixelqso-ragtime-macos-arm64
+          - os: macos-15-intel
+            artifact: pixel-qso-macos-x86_64
+            ragtime_artifact: pixelqso-ragtime-macos-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +44,10 @@ jobs:
           # repositories are healthy. This build only needs Ubuntu packages.
           sudo grep -rlZ 'packages.microsoft.com' /etc/apt/sources.list.d | sudo xargs -0 -r rm
           sudo apt-get update
-          sudo apt-get install -y libegl1 libpulse0 portaudio19-dev
+          sudo apt-get install -y libegl1 libpulse0 portaudio19-dev \
+            xvfb xauth x11-utils libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 \
+            libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 \
+            libxcb-xinput0 libxcb-xkb1
       - name: Install PortAudio on macOS
         if: runner.os == 'macOS'
         run: brew install portaudio
@@ -57,6 +66,97 @@ jobs:
           "$app" --run-data2g-host --help
           "$app" --run-data2g-host --list-modes --kiss-bw 500
           "$app" --run-data2g-host --list-audio-devices
+      - name: Smoke test frozen Ragtime headless mode (no external Python)
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) app=dist/PixelQSO.exe ;;
+            macOS) app=dist/PixelQSO.app/Contents/MacOS/PixelQSO ;;
+            *) app=dist/PixelQSO ;;
+          esac
+          python scripts/smoke_frozen_plugin.py --executable "$app"
+
+      # Pin the SDK instead of silently changing plugin behavior when Ragtime
+      # main moves. This same SDK revision is used in development and tests.
+      - name: Test bundled-editor staging and integrity
+        if: runner.os != 'macOS'
+        shell: bash
+        run: python -m unittest discover -s tests -p test_ragtime_bundled_editor.py -q
+
+      - name: Checkout Ragtime SDK for bundled plugin
+        uses: actions/checkout@v4
+        with:
+          repository: baitisj/ragtime
+          ref: 80426202bc0d03b3905bbfe7b29d0d66c7690b1f
+          path: ragtime-sdk
+          persist-credentials: false
+
+      - name: Package macOS application bundle for both distributions
+        if: runner.os == 'macOS'
+        run: ditto -c -k --sequesterRsrc --keepParent dist/PixelQSO.app ${{ matrix.artifact }}.zip
+
+      - name: Build self-contained Ragtime plugin using this desktop executable
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) editor=dist/PixelQSO.exe; target=windows; arch=x86_64 ;;
+            macOS) editor=${{ matrix.artifact }}.zip; target=macos; arch=$(uname -m) ;;
+            *) editor=dist/PixelQSO; target=unix; arch=x86_64 ;;
+          esac
+          # A release tag must agree with the native plugin's version.
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            python -c "import tomllib,os; actual=tomllib.load(open('pyproject.toml','rb'))['project']['version']; expected=os.environ['GITHUB_REF_NAME'].removeprefix('v'); assert actual == expected, f'App version {actual} differs from tag {expected}'"
+          fi
+          python scripts/build_ragtime_plugin.py \
+            --ragtime ragtime-sdk \
+            --platform "$target" --architecture "$arch" \
+            --bundled-editor "$editor" \
+            --output "${{ matrix.ragtime_artifact }}.zip"
+          python - <<'PYTEST'
+          import hashlib, json, os, zipfile
+          artifact = {
+              "Windows": "pixelqso-ragtime-windows-x86_64.zip",
+              "macOS": "${{ matrix.ragtime_artifact }}.zip",
+              "Linux": "pixelqso-ragtime-linux-x86_64.zip",
+          }[os.environ["RUNNER_OS"]]
+          with zipfile.ZipFile(artifact) as archive:
+              assert archive.testzip() is None
+              assert sum(i.file_size for i in archive.infolist()) < 200 * 1024 * 1024
+              doc = json.loads(archive.read("pixelqso/bundled-editor.json"))
+              assert doc["platform"] == {
+                  "Windows": "windows", "macOS": "macos", "Linux": "linux"
+              }[os.environ["RUNNER_OS"]]
+              assert hashlib.sha256(
+                  archive.read("pixelqso/" + doc["file"])
+              ).hexdigest() == doc["sha256"]
+          print("Standalone desktop executable reused verbatim in Ragtime ZIP")
+          PYTEST
+          python - <<'PYTEST'
+          import pathlib, os, zipfile
+          pkg = pathlib.Path(os.environ["RUNNER_OS"])
+          name = {
+              "Windows": "pixelqso-ragtime-windows-x86_64.zip",
+              "macOS": "${{ matrix.ragtime_artifact }}.zip",
+              "Linux": "pixelqso-ragtime-linux-x86_64.zip",
+          }[str(pkg)]
+          with zipfile.ZipFile(name) as z:
+              z.extractall("plugin-smoke")
+          PYTEST
+          python scripts/smoke_frozen_plugin.py             --plugin-dir plugin-smoke/pixelqso
+
+      - name: Smoke test Ragtime Open editor in a real Xvfb window
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          ldconfig -p | grep -E 'libxcb-cursor.so|libxkbcommon-x11.so' || true
+          QT_DEBUG_PLUGINS=1 xvfb-run -a python scripts/smoke_frozen_editor_gui.py             --plugin-dir plugin-smoke/pixelqso --timeout 50
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.ragtime_artifact }}
+          path: ${{ matrix.ragtime_artifact }}.zip
+          if-no-files-found: error
+
       - name: Package Linux / Windows output
         if: runner.os != 'macOS'
         shell: bash
@@ -69,10 +169,6 @@ jobs:
                   if path.is_file():
                       archive.write(path, path.relative_to('dist').as_posix())
           PY
-      - name: Package macOS applications
-        if: runner.os == 'macOS'
-        run: |
-          ditto -c -k --sequesterRsrc --keepParent dist/PixelQSO.app ${{ matrix.artifact }}.zip
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
@@ -90,6 +186,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: pixel-qso-*
+          path: release-assets
+          merge-multiple: true
+      - name: Download bundled Ragtime plugin packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pixelqso-ragtime-*
           path: release-assets
           merge-multiple: true
       - name: Publish GitHub Release

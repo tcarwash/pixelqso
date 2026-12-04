@@ -33,6 +33,7 @@ bundled_hidden = []
 # despite Python and Qt themselves being frozen. Explicitly include the
 # small stable XCB dependencies from the Linux build image.
 if sys.platform.startswith("linux"):
+    # Qt Multimedia FFmpeg also links against VA-API on recent Qt wheels.
     qt_xcb_libraries = (
         "libxcb-cursor.so.0",
         "libxcb-icccm.so.4",
@@ -43,13 +44,16 @@ if sys.platform.startswith("linux"):
         "libxcb-xinput.so.0",
         "libxcb-xkb.so.1",
         "libxkbcommon-x11.so.0",
+        "libva.so.2",
+        "libva-drm.so.2",
+        "libva-x11.so.2",
     )
     for library in qt_xcb_libraries:
         choices = (glob.glob("/usr/lib/*-linux-gnu/" + library) +
                    glob.glob("/lib/*-linux-gnu/" + library))
         if not choices:
             raise RuntimeError(
-                "Missing Qt XCB runtime library during build: " + library)
+                "Missing Qt runtime library during build: " + library)
         bundled_binaries.append((choices[0], "."))
 if include_data2g_host:
     from PyInstaller.utils.hooks import collect_all
